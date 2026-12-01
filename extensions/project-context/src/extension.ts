@@ -1,4 +1,5 @@
-import { PROJECT_PATH, projectFromDocument, connectionSettings, publishWindow, identifier, type Connection, type Fetcher, type Registration } from './context.ts';
+import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextMarkerDocument, projectFromDocument, connectionSettings, publishWindow, identifier,
+  type Connection, type Fetcher, type Registration } from './context.ts';
 
 type VSCode = typeof import('vscode');
 type ExtensionContext = Pick<import('vscode').ExtensionContext, 'subscriptions'>;
@@ -34,7 +35,8 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       if (disposed || configurationChanged) return;
       try {
         connection ??= connectionSettings(vscode.workspace.getConfiguration('copilotInsights'));
-        const project = projectFromDocument(await readDocument());
+        const marker = markerFromDocument(await readDocument());
+        const project = marker.project;
         let token: string | undefined;
         if (connection.authentication === 'entra') {
           const session = await vscode.authentication.getSession('microsoft', connection.scopes,
@@ -48,10 +50,12 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
           status.command = 'copilotInsights.reloadForProject';
           status.tooltip = 'This window\'s project binding is closed. New and boundary-crossing activity is unattributed. Reload before doing more Copilot work; if the window ID is reused, close and reopen the folder.';
         } else {
-          status.text = project ? `$(project) Insights: ${project}` : '$(project) Insights: select project';
+          const writer = marker.source && marker.source !== PICKER_SOURCE ? `\nSet by ${marker.source}.` : '';
+          status.text = project ? `$(project) Insights: ${project}` : marker.optedIn ? '$(project) Insights: no project' : '$(project) Insights: select project';
           status.command = 'copilotInsights.selectProject';
-          status.tooltip = project ? `Project: ${project}\nAll chats in this window use this project. Click to select another; changing it requires a reload.`
-            : 'Unattributed: no project is selected. Click to select one. The first workspace folder determines this window\'s project.';
+          status.tooltip = project ? `Project: ${project}${writer}\nAll chats in this window use this project. Click to select another; changing it requires a reload.`
+            : marker.optedIn ? `This window opts in without a specific project; its activity is unattributed.${writer}\nClick to select a project.`
+              : 'Unattributed: no project is selected. Click to select one. The first workspace folder determines this window\'s project.';
         }
       } catch (error) {
         status.text = '$(warning) Insights: registration needed';
@@ -95,11 +99,9 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     catch { await vscode.workspace.fs.writeFile(ignorePath, new TextEncoder().encode('*\n')); }
     const document = await readDocument();
     const previous = projectFromDocument(document);
-    let existing = {};
-    try { const parsed = JSON.parse(document as string); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed; } catch {}
-    const next: Record<string, unknown> = { ...existing, project, updatedAt: new Date().toISOString() };
-    if (!project) delete next.project;
-    await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder.uri, PROJECT_PATH), new TextEncoder().encode(`${JSON.stringify(next, null, 2)}\n`));
+    // A person's choice always applies; other tools follow the priority rule in docs/projects.md.
+    await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder.uri, PROJECT_PATH),
+      new TextEncoder().encode(nextMarkerDocument(document, { project, source: PICKER_SOURCE, priority: PICKER_PRIORITY })));
     await register(true);
     let choice: string | undefined;
     if (lastResult?.status === 'reload-required') {
@@ -114,7 +116,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     if (!folder) { void vscode.window.showWarningMessage('Open a folder before selecting a project.'); return; }
     const project = await vscode.window.showInputBox({
       title: 'Copilot Insights: project for this window', value: projectFromDocument(await readDocument()) ?? '', ignoreFocusOut: true,
-      prompt: 'A project ID such as contoso.alpha. Only this ID and the window ID are registered.',
+      prompt: 'A project ID such as contoso.alpha, or "unspecified" to opt in without a project. Only this ID and the window ID are registered.',
       validateInput: (value) => identifier.test(value) ? undefined : 'Use 1-128 letters, digits, dots, underscores, or hyphens, starting with a letter or digit.',
     });
     if (project) await setProject(project);
