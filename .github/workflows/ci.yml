@@ -184,6 +184,10 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
 
+      - name: Package the project companion and check the VSIX contents
+        shell: pwsh
+        run: ./scripts/package-companion.ps1 -OutputPath "$env:RUNNER_TEMP/copilot-insights-project.vsix"
+
   template:
     name: Azure template
     runs-on: ubuntu-latest

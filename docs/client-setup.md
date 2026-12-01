@@ -35,6 +35,12 @@ The [project companion](projects.md) sets the window's project from the status b
 
 The [project companion](../extensions/project-context) can manage collection itself, for people who install only an extension and organizations without device management. It does what `setup-client.ps1` does, without a script, and is **off by default**: with no new settings it writes no Copilot setting and starts no forwarder.
 
+### Install the companion
+
+Each [release](https://github.com/microsoft/copilot-insights/releases) attaches `copilot-insights-project-<version>.vsix` with a `.sha256` file and an SBOM, and the release workflow can publish the same file to the Visual Studio Marketplace as `copilot-insights.copilot-insights-project`. Verify the checksum, then install it with **Extensions: Install from VSIX…** or `code --install-extension copilot-insights-project-<version>.vsix`. Organizations that run a private marketplace should republish the VSIX **byte for byte**: a rebuilt or re-signed package changes its checksum and can change its extension ID, which other extensions use to find the [API](#status-and-api).
+
+The VSIX contains the collector profiles under `forwarder/config/`, and the forwarder checksums for its release are compiled into it, so a companion and the forwarder it starts always match. The forwarder binaries (`otelcol-ci-<target>`) are attached to the same release; the companion downloads the one for its platform on first use.
+
 | Setting (machine scope) | Default | Purpose |
 |---|---|---|
 | `copilotInsights.collection.enabled` | `false` | Turn collection on |
