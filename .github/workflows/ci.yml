@@ -55,6 +55,11 @@ jobs:
             console.log('Collector-to-analytics verification passed.');
           "
 
+      # After the analytics check, which counts the verification fixture only.
+      - name: Replay conformance fixtures
+        shell: pwsh
+        run: ./scripts/replay-fixtures.ps1 -Expectation local -TimeoutSeconds 60
+
       - name: Validate the azure and forwarder profiles
         run: |
           for profile in azure forwarder; do

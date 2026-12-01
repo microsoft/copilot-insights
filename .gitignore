@@ -438,6 +438,8 @@ FodyWeavers.xsd
 *.parameters.private.json
 *.token
 *.jsonl
+# Sanitized, reviewed conformance fixtures only; never raw recordings.
+!fixtures/copilot-otlp/*.jsonl
 *.db
 *.sqlite
 *.sqlite3

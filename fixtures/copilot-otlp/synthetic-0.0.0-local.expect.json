@@ -1,0 +1,26 @@
+{
+  "description": "Hand-written synthetic export in the Local harness shape: a built-in agent run with a model call, a tool call, a hook, and a nested custom agent, plus negative controls. Not a recording of a real client.",
+  "expectations": {
+    "local": {
+      "description": "base.yaml + local.yaml, no agent-name key.",
+      "spans": ["chat", "execute_tool", "invoke_agent", "invoke_agent"],
+      "metrics": ["copilot_chat.tool.call.count"],
+      "logs": ["copilot_chat.user.feedback"],
+      "present": [
+        { "signal": "resource", "attribute": "copilot_insights.organization.id", "value": "{organization}" },
+        { "signal": "resource", "attribute": "session.id", "value": "{session:session-00000000000000000000000000000001}" },
+        { "signal": "span", "where": { "gen_ai.operation.name": "chat" }, "attribute": "gen_ai.request.model", "value": "example-model" },
+        { "signal": "span", "where": { "gen_ai.operation.name": "execute_tool" }, "attribute": "gen_ai.tool.name", "value": "readFile" },
+        { "signal": "span", "where": { "github.copilot.agent.type": "builtin" }, "attribute": "gen_ai.agent.name", "value": "GitHub Copilot Chat" },
+        { "signal": "log", "attribute": "participant", "value": "redacted" }
+      ],
+      "absentAttributes": [
+        { "signal": "resource", "attribute": "copilot_insights.project.id" },
+        { "signal": "resource", "attribute": "host.name" },
+        { "signal": "span", "attribute": "copilot_chat.mode_name" },
+        { "signal": "span", "attribute": "gen_ai.tool.call.arguments" }
+      ],
+      "absentText": ["CANARY-"]
+    }
+  }
+}
