@@ -69,6 +69,37 @@ Copilot exports every window on the machine to one endpoint. With `copilotInsigh
 
 Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contrib` and `setup-client.ps1` do not include the gate. Cumulative metrics registered under a project still include counts from before its start; see [what the portal counts](projects.md#what-the-portal-counts).
 
+### Status and API
+
+**Copilot Insights: Show Collection Status** shows this window's state. The companion computes it every 30 seconds, first match wins:
+
+| State | When |
+|---|---|
+| `policy-off` | A policy or managed value sets `collection.enabled = false` or `optOut = true` |
+| `opted-out` | `optOut` is true |
+| `disabled` | `enabled` is false (`reason` `setting`), VS Code telemetry is off (`telemetry-off`), or no destination is configured (`no-destination`) |
+| `conflict` | A setup the companion must not overwrite (`reason` `endpoint`, `exporter`, `protocol`, `explicit-off`, `environment`) |
+| `unsupported-harness` | The Copilot build exports in a way the companion does not manage |
+| `forwarder-down` | No healthy forwarder for more than 60 seconds |
+| `export-failing` | The forwarder's export failures grew over the last 5 minutes while nothing was sent |
+| `active` | Otherwise (`reason` `capture-on` when you turned content or identity capture on) |
+
+The companion-supervised forwarder adds the [`telemetry.yaml`](../collector/config/telemetry.yaml) overlay, which serves the Collector's own metrics on `127.0.0.1:4321` so the companion can read `otelcol_exporter_sent_*` and `otelcol_exporter_send_failed_*`. When collection is on, each window also sends the [heartbeat](data-contract.md#reference-allow-lists) through the forwarder.
+
+Other extensions get a versioned API from `vscode.extensions.getExtension(<companion id>)?.activate()`:
+
+```ts
+interface CopilotInsightsApi {
+  readonly apiVersion: 1;
+  getStatus(): { state: string; reason?: string; projectWindow: boolean; companionVersion: string; lastExportAt?: number;
+    dropped?: { held: number; gated: number; exportFailed: number } };
+  onDidChangeStatus(listener: () => unknown): { dispose(): unknown };
+  setCollection(change: { enabled?: boolean | null; optOut?: boolean | null }, writer: string): Promise<'applied' | 'policy' | 'user-set'>;
+}
+```
+
+`setCollection` writes `copilotInsights.collection.enabled`/`optOut` at user scope and records `writer` (an identifier such as the calling extension's ID). Passing `null` clears a value, but only one the same writer set. A value the user set directly is left alone and returns `user-set`, a policy or managed value returns `policy`, and a later change by the user makes the value the user's. A tool that carries its own opt-out over to the companion therefore undoes only what it wrote.
+
 ## Local development and administrator diagnostics
 
 Manual scripts are for **opt-in local tests or controlled administrator diagnostics only**, not employee onboarding. Run them from the repository using PowerShell 7.2+.

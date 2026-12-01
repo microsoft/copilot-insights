@@ -37,8 +37,8 @@ export interface CollectionHooks {
   destination(configuration: Reader): Promise<Destination | undefined>;
   /** Extra overlays and environment for the forwarder (window gate, agent-name key). */
   extend?(configuration: Reader, config: ForwarderConfig): Promise<ForwarderConfig> | ForwarderConfig;
-  /** Called after every evaluation. */
-  changed?(snapshot: CollectionSnapshot): void;
+  /** Called after every evaluation; the refresh waits for it. */
+  changed?(snapshot: CollectionSnapshot): Promise<unknown> | unknown;
 }
 
 export class Collection {
@@ -98,7 +98,7 @@ export class Collection {
       await this.supervisor.stop();
     }
     this.snapshot = { settings, lifecycle, forwarder, checkedAt: Date.now() };
-    this.hooks.changed?.(this.snapshot);
+    await this.hooks.changed?.(this.snapshot);
     return this.snapshot;
   }
 

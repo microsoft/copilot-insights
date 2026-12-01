@@ -18,7 +18,7 @@ real client emits.
 ```
 
 The script gives each run fresh trace, span, and session IDs, moves timestamps to the current time, tags the records
-with `copilot_insights.config.version = replay-<run>`, posts them to the collector, and compares the output files with
+with `copilot_insights.config.version = replay-<run>-<fixture>`, posts them to the collector, and compares the output files with
 the expectation. `./scripts/tests/fixture-contract.tests.ps1` checks the fixture layout and the replay and sanitizer
 logic offline.
 

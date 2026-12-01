@@ -113,7 +113,7 @@ jobs:
           CI_UPSTREAM_SCOPE: api://00000000-0000-0000-0000-000000000001/Telemetry.Write
           CI_CONTROL_TOKEN: validation-token-0123456789abcdef0123
         run: |
-          for profiles in local azure forwarder forwarder,windowgate; do
+          for profiles in local azure forwarder forwarder,windowgate,telemetry; do
             args=(--config=collector/config/base.yaml)
             for profile in ${profiles//,/ }; do args+=("--config=collector/config/${profile}.yaml"); done
             collector/_build/linux-x64/otelcol-ci validate "${args[@]}"

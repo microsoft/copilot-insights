@@ -144,6 +144,7 @@ $fixtureDirectory = Join-Path $PSScriptRoot '..' '..' 'fixtures' 'copilot-otlp'
 $replayScript = Join-Path $PSScriptRoot '..' 'replay-fixtures.ps1'
 $sanitizeScript = Join-Path $PSScriptRoot '..' 'sanitize-otlp.ps1'
 $fixtureFiles = @(Get-ChildItem -LiteralPath $fixtureDirectory -Filter '*.jsonl')
+$syntheticFixture = Join-Path $fixtureDirectory 'synthetic-0.0.0-local.jsonl'
 
 Test-Case 'Every replay fixture is OTLP JSONL with a named expectation and only reserved example hosts' {
     Assert-That ($fixtureFiles.Count -ge 1) 'Expected at least one replay fixture.'
@@ -172,8 +173,8 @@ Test-Case 'Every replay fixture is OTLP JSONL with a named expectation and only 
 }
 
 Test-Case 'Replay gives each run fresh correlated IDs, current timestamps, and its own provenance' {
-    $first = @(& $replayScript -Expectation local -Fixture $fixtureFiles[0].FullName -PrepareOnly -RunId ('a' * 32))
-    $second = @(& $replayScript -Expectation local -Fixture $fixtureFiles[0].FullName -PrepareOnly -RunId ('b' * 32))
+    $first = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId ('a' * 32))
+    $second = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId ('b' * 32))
     $firstSpans = @($first[0].Envelopes | Where-Object { $_.Contains('resourceSpans') })[0].resourceSpans[0].scopeSpans[0].spans
     $secondSpans = @($second[0].Envelopes | Where-Object { $_.Contains('resourceSpans') })[0].resourceSpans[0].scopeSpans[0].spans
     Assert-That ($firstSpans[0].traceId -ne $secondSpans[0].traceId) 'Two runs reused a trace ID.'
@@ -183,13 +184,13 @@ Test-Case 'Replay gives each run fresh correlated IDs, current timestamps, and i
     $nowNs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000000L
     Assert-That ([Math]::Abs([long]$root.endTimeUnixNano - $nowNs) -lt 60000000000L) 'The newest record must be moved to the current time.'
     $resource = @($first[0].Envelopes[0].resourceSpans[0].resource.attributes)
-    Assert-That (@($resource | Where-Object { $_.key -eq 'copilot_insights.config.version' -and $_.value.stringValue -eq "replay-$('a' * 32)" }).Count -eq 1) 'Missing replay provenance.'
+    Assert-That (@($resource | Where-Object { $_.key -eq 'copilot_insights.config.version' -and $_.value.stringValue -eq "replay-$('a' * 32)-synthetic-0.0.0-local" }).Count -eq 1) 'Missing replay provenance.'
     Assert-That (@($resource | Where-Object { $_.key -eq 'session.id' -and $_.value.stringValue -like '*-aaaaaaaaaaaa' }).Count -eq 1) 'Session IDs must be unique to the run.'
 }
 
 Test-Case 'Replay comparison fails when excluded records, fields, or canaries reach the output' {
     $runId = 'c' * 32
-    $prepared = @(& $replayScript -Expectation local -Fixture $fixtureFiles[0].FullName -PrepareOnly -RunId $runId)
+    $prepared = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId $runId)
     $temporary = Join-Path ([IO.Path]::GetTempPath()) "copilot-insights-replay-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $temporary | Out-Null
     try {
@@ -200,7 +201,7 @@ Test-Case 'Replay comparison fails when excluded records, fields, or canaries re
         [IO.File]::WriteAllText($metricsOutput, (@($prepared[0].Envelopes | Where-Object { $_.Contains('resourceMetrics') } | ForEach-Object { $_ | ConvertTo-Json -Depth 64 -Compress }) -join "`n") + "`n")
         $message = $null
         try {
-            & $replayScript -Expectation local -Fixture $fixtureFiles[0].FullName -SkipSend -RunId $runId -OutputPath $output -MetricsPath $metricsOutput -TimeoutSeconds 0 -SettleSeconds 0 6>$null
+            & $replayScript -Expectation local -Fixture $syntheticFixture -SkipSend -RunId $runId -OutputPath $output -MetricsPath $metricsOutput -TimeoutSeconds 0 -SettleSeconds 0 6>$null
         } catch { $message = $_.Exception.Message }
         Assert-That ($message -match 'did not match') 'A pass-through pipeline must fail the replay comparison.'
     } finally { Remove-Item -LiteralPath $temporary -Recurse -Force }

@@ -9,7 +9,7 @@ exporter format) and a matching .expect.json that names one or more expectations
 that must be present, attributes that must be absent, and text that must never reach the output.
 
 Before sending, the script gives every trace, span, and session ID a fresh value for this run, moves the timestamps so
-the newest record is "now", and sets the resource attribute copilot_insights.config.version to replay-<run> so the
+the newest record is "now", and sets the resource attribute copilot_insights.config.version to replay-<run>-<fixture> so the
 output of this run can be found. It never launches VS Code or calls a model.
 
 .PARAMETER Expectation
@@ -224,8 +224,8 @@ function Invoke-Control([string] $method, [string] $path, $body) {
     if ($response.StatusCode -ne 204) { throw "Control API $method $path returned HTTP $($response.StatusCode)." }
 }
 
-$configVersion = "replay-$RunId"
 $prepared = foreach ($path in $Fixture) {
+    $configVersion = "replay-$RunId-$([IO.Path]::GetFileNameWithoutExtension($path))"
     $expectPath = [IO.Path]::ChangeExtension($path, '.expect.json')
     if (-not (Test-Path -LiteralPath $expectPath)) { throw "Fixture $path has no expectation file $expectPath." }
     $expectations = (Get-Content -LiteralPath $expectPath -Raw | ConvertFrom-Json -AsHashtable).expectations

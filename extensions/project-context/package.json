@@ -27,7 +27,8 @@
       { "command": "copilotInsights.selectProject", "title": "Copilot Insights: Select Project" },
       { "command": "copilotInsights.clearProject", "title": "Copilot Insights: Clear Project (Unattributed)" },
       { "command": "copilotInsights.reloadForProject", "title": "Copilot Insights: Reload for Project Change" },
-      { "command": "copilotInsights.publishContext", "title": "Copilot Insights: Register This Window" }
+      { "command": "copilotInsights.publishContext", "title": "Copilot Insights: Register This Window" },
+      { "command": "copilotInsights.showStatus", "title": "Copilot Insights: Show Collection Status" }
     ],
     "configuration": {
       "title": "Copilot Insights",

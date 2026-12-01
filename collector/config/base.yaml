@@ -40,10 +40,11 @@ processors:
     metrics:
       metric:
         - 'not IsMatch(name, "^(gen_ai[.]client[.]operation[.]duration|gen_ai[.]client[.]token[.]usage|copilot_chat[.](tool[.]call[.]count|tool[.]call[.]duration|agent[.]invocation[.]duration|agent[.]turn[.]count|session[.]count|time_to_first_token|user[.]feedback[.]count|edit[.]acceptance[.]count|chat_edit[.]outcome[.]count))$")'
-    # Feedback events are the only log records without an equivalent span or metric.
+    # Feedback events are the only Copilot log records without an equivalent span or metric. The companion's heartbeat
+    # reports collection status per window, with fixed status codes only.
     logs:
       log_record:
-        - 'attributes["event.name"] != "copilot_chat.user.feedback" and attributes["event.name"] != "copilot_chat.edit.feedback"'
+        - 'attributes["event.name"] != "copilot_chat.user.feedback" and attributes["event.name"] != "copilot_chat.edit.feedback" and attributes["event.name"] != "copilot_insights.heartbeat"'
 
   # Keeps only allow-listed attributes on the records that remain, then replaces any string value that is not
   # identifier-like (for example an email address, path, URL, or free text) with "redacted".
@@ -76,7 +77,7 @@ processors:
         statements: *scope_statements
       - context: log
         statements:
-          - keep_keys(attributes, ["event.name", "rating", "outcome", "language_id", "edit_surface", "participant", "conversation_id", "gen_ai.conversation.id"])
+          - keep_keys(attributes, ["event.name", "rating", "outcome", "language_id", "edit_surface", "participant", "conversation_id", "gen_ai.conversation.id", "state", "reason", "companion.version"])
           - *validate_values
           - set(body, "")
     metric_statements:

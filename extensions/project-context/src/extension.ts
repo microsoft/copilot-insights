@@ -3,12 +3,17 @@ import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextM
 import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
 import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, type WindowRegistration } from './window.ts';
+import { StatusTracker, probe, sendHeartbeat, type Status } from './status.ts';
+import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
 import type { ForwarderDeps } from './forwarder.ts';
 
 type VSCode = typeof import('vscode');
 type ExtensionContext = Pick<import('vscode').ExtensionContext, 'subscriptions'>
-  & Partial<Pick<import('vscode').ExtensionContext, 'globalState' | 'globalStorageUri' | 'extensionPath' | 'secrets'>>;
+  & Partial<Pick<import('vscode').ExtensionContext, 'globalState' | 'globalStorageUri' | 'extensionPath' | 'secrets' | 'extension'>>;
 export type HostDeps = Partial<Pick<ForwarderDeps, 'spawn' | 'platform' | 'arch' | 'pid' | 'isAlive' | 'parentEnvironment'>>;
+export type { CopilotInsightsApi } from './api.ts';
+
+const HEARTBEAT_INTERVAL_MS = 5 * 60_000;
 
 const CONNECTION_KEYS = ['endpoint', 'authentication', 'tenantId', 'clientId', 'apiAudience'].map((key) => `copilotInsights.${key}`);
 
@@ -157,22 +162,33 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
 
   let collection: Collection | undefined;
   let windowState: WindowRegistration | undefined;
+  const version = String(context.extension?.packageJSON?.version ?? '0.0.0');
+  const tracker = new StatusTracker(version);
+  let current: Status = tracker.compute(undefined, {}, false);
+  const statusChanged = new Emitter();
+  let lastHeartbeat = 0;
+
   if (context.globalState && context.globalStorageUri) {
     const registrar = new WindowRegistrar(vscode.env.sessionId, Math.round(performance.timeOrigin), markerFromDocument(await readDocument()), fetcher);
-    let windowQueue: Promise<unknown> = Promise.resolve();
     const scopeOf = () => machineSetting<string>(vscode.workspace.getConfiguration('copilotInsights'), 'collection.scope').value === 'projectWindows' ? 'projectWindows' : 'allWindows';
-    const syncWindow = (snapshot: CollectionSnapshot) => {
-      windowQueue = windowQueue.catch(() => {}).then(async () => {
-        const gated = scopeOf() === 'projectWindows' && snapshot.lifecycle.state === 'applied' && snapshot.forwarder && snapshot.forwarder.role !== 'down';
-        const token = await collection?.supervisor.controlToken();
-        windowState = gated && token ? await registrar.sync(markerFromDocument(await readDocument()), token) : await registrar.clear(token);
-      });
-      return windowQueue;
+    const afterEvaluation = async (snapshot: CollectionSnapshot) => {
+      const forwarding = snapshot.lifecycle.state === 'applied' && !!snapshot.forwarder && snapshot.forwarder.role !== 'down';
+      const gated = forwarding && scopeOf() === 'projectWindows';
+      const token = await collection?.supervisor.controlToken();
+      const marker = markerFromDocument(await readDocument());
+      windowState = gated && token ? await registrar.sync(marker, token) : await registrar.clear(token);
+      const probes = forwarding ? await probe(fetcher, gated ? token : undefined) : {};
+      const next = tracker.compute(snapshot, probes, marker.optedIn);
+      const changed = next.state !== current.state || next.reason !== current.reason;
+      current = next;
+      if (changed) statusChanged.fire();
+      if (forwarding && (changed || Date.now() - lastHeartbeat >= HEARTBEAT_INTERVAL_MS)
+        && await sendHeartbeat(fetcher, snapshot.settings.port, current, vscode.env.sessionId)) lastHeartbeat = Date.now();
     };
     const hooks: CollectionHooks = {
       destination: async (configuration) => upstreamDestination(configuration),
-      extend: (_configuration, config) => scopeOf() === 'projectWindows' ? { ...config, overlays: [...config.overlays, 'windowgate.yaml'] } : config,
-      changed: (snapshot) => { void syncWindow(snapshot); },
+      extend: (_configuration, config) => ({ ...config, overlays: [...config.overlays, ...(scopeOf() === 'projectWindows' ? ['windowgate.yaml'] : []), 'telemetry.yaml'] }),
+      changed: afterEvaluation,
     };
     collection = new Collection(vscode, context.globalState, {
       storagePath: context.globalStorageUri.fsPath, extensionPath: context.extensionPath ?? '', fetch: fetcher,
@@ -191,7 +207,25 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     );
     await active.refresh();
   }
-  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState };
+
+  const globalState = context.globalState;
+  const api: CopilotInsightsApi = {
+    apiVersion: 1,
+    getStatus: () => ({ ...current, ...(current.dropped ? { dropped: { ...current.dropped } } : {}) }),
+    onDidChangeStatus: statusChanged.event,
+    async setCollection(change, writer) {
+      if (!globalState) throw new Error('Collection is not available in this host.');
+      const result = await setCollectionSetting(() => vscode.workspace.getConfiguration('copilotInsights'), globalState, vscode.ConfigurationTarget.Global, change, writer);
+      await collection?.refresh();
+      return result;
+    },
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('copilotInsights.showStatus', () => {
+    const { state, reason } = api.getStatus();
+    void vscode.window.showInformationMessage(`Copilot Insights collection: ${state}${reason ? ` (${reason})` : ''}.`);
+  }));
+  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState, api };
 }
 
-export async function activate(context: ExtensionContext) { return activateWithApi(require('vscode'), context); }
+/** Other extensions receive only the versioned API. */
+export async function activate(context: ExtensionContext): Promise<CopilotInsightsApi> { return (await activateWithApi(require('vscode'), context)).api; }
