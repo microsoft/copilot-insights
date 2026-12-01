@@ -38,7 +38,8 @@ test('a tool replaces a marker only at equal or higher priority, and the picker 
   assert.equal(canReplaceMarker(tool(20), 20), true);
   assert.equal(canReplaceMarker(tool(20, UNSPECIFIED), 30), true);
   assert.equal(canReplaceMarker(nextMarkerDocument(undefined, { project: 'contoso.beta', source: PICKER_SOURCE, priority: PICKER_PRIORITY }), 99), false);
-  const kept = JSON.parse(nextMarkerDocument(tool(20).replace('}', ',"localOnly":"PRIVATE-CANARY"}'), { project: null, source: 'example-tool', priority: 20 }, new Date(0)));
+  const existing = JSON.stringify({ project: 'contoso.alpha', source: 'example-tool', priority: 20, localOnly: 'PRIVATE-CANARY' });
+  const kept = JSON.parse(nextMarkerDocument(existing, { project: null, source: 'example-tool', priority: 20 }, new Date(0)));
   assert.deepEqual(kept, { localOnly: 'PRIVATE-CANARY', updatedAt: '1970-01-01T00:00:00.000Z' }, 'Clearing removes the marker fields and keeps unknown ones.');
 });
 

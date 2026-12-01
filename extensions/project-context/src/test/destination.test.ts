@@ -36,7 +36,7 @@ test('a new destination, writer, or host is announced with the writer and the in
   await setConnectionString(store, state, secret, 'example.host-extension', notify);
   assert.equal(notes.length, 1, 'The same writer and host are not announced again.');
   await setConnectionString(store, state, secret, 'user', notify);
-  await setConnectionString(store, state, secret.replace('ingest.example.invalid', 'other.example.invalid'), 'user', notify);
+  await setConnectionString(store, state, secret.replaceAll('ingest.example.invalid', 'other.example.invalid'), 'user', notify);
   assert.equal(notes.length, 3);
   assert.ok(notes.every((note) => !note.includes('InstrumentationKey') && !note.includes('11111111')));
   assert.deepEqual(state.data.get(WRITER_KEY), { writer: 'user', host: 'other.example.invalid' });
