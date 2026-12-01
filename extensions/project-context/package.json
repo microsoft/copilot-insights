@@ -45,7 +45,8 @@
         "copilotInsights.forwarder.upstreamEndpoint": { "type": "string", "default": "", "scope": "machine", "description": "HTTPS endpoint of the central collector for the upstream profile, from your administrator." },
         "copilotInsights.forwarder.upstreamScope": { "type": "string", "default": "", "scope": "machine", "description": "Entra token scope for the central collector, such as api://<application-id>/Telemetry.Write, from your administrator." },
         "copilotInsights.forwarder.downloadBaseUrl": { "type": "string", "default": "https://github.com/microsoft/copilot-insights/releases/download", "scope": "machine", "description": "Release download base for the forwarder binary, for mirrors. The binary is always verified against checksums built into the companion." },
-        "copilotInsights.forwarder.executablePath": { "type": "string", "default": "", "scope": "machine", "description": "Path to a forwarder binary an administrator deployed. When set, nothing is downloaded and the companion does not verify the binary." }
+        "copilotInsights.forwarder.executablePath": { "type": "string", "default": "", "scope": "machine", "description": "Path to a forwarder binary an administrator deployed. When set, nothing is downloaded and the companion does not verify the binary." },
+        "copilotInsights.agentNames.hashKey": { "type": "string", "default": "", "scope": "machine", "markdownDescription": "Key (16-128 letters and digits) for custom agent names. When set, the forwarder replaces a custom agent's name with `SHA256(key + \":\" + name)` instead of dropping it. This is a pseudonym: anyone with the key can test guessed names." }
       }
     }
   }

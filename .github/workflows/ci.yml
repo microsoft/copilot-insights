@@ -140,6 +140,24 @@ jobs:
             throw
           } finally { Stop-Process -Id $collector.Id }
 
+      - name: Replay fixtures with an agent-name key on the slim build
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/agentkey"
+          $key = 'fixtureagentkey0123456789'
+          $env:CI_ORGANIZATION_ID = 'local-vscode'; $env:CI_AGENT_NAME_KEY = $key
+          $env:CI_OTLP_HTTP_ENDPOINT = '127.0.0.1:4318'; $env:CI_HEALTH_ENDPOINT = '127.0.0.1:13133'
+          $env:CI_LOCAL_OUTPUT_PATH = "$out/telemetry.jsonl"; $env:CI_LOCAL_METRICS_OUTPUT_PATH = "$out/metrics.jsonl"; $env:CI_DASHBOARD_OTLP_ENDPOINT = '127.0.0.1:1'
+          $collector = Start-Process -FilePath collector/_build/linux-x64/otelcol-ci -PassThru -RedirectStandardError "$out/collector.log" -ArgumentList @(
+            '--config=collector/config/base.yaml', '--config=collector/config/local.yaml')
+          try {
+            ./scripts/replay-fixtures.ps1 -Expectation agentkey -AgentNameKey $key -Endpoint 'http://127.0.0.1:4318' -HealthEndpoint 'http://127.0.0.1:13133/' `
+              -OutputPath "$out/telemetry.jsonl" -MetricsPath "$out/metrics.jsonl" -TimeoutSeconds 60
+          } catch {
+            Get-Content "$out/collector.log" -Tail 50
+            throw
+          } finally { Stop-Process -Id $collector.Id }
+
   typescript:
     name: TypeScript checks
     runs-on: ubuntu-latest

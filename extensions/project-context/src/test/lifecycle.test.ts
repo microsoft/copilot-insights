@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Lifecycle, WRITTEN_KEY, collectionSettings, desiredSettings, environmentConflicts, evaluate, machineSetting, type CollectionSettings, type Memento, type OtelConfiguration } from '../lifecycle.ts';
 import { ForwarderSupervisor, acquireLock, childEnvironment, downloadBase, ensureBinary, platformTarget, type ChildLike, type ForwarderConfig, type ForwarderDeps } from '../forwarder.ts';
 import { FORWARDER_BUILD } from '../forwarder-build.ts';
-import { upstreamDestination } from '../collection.ts';
+import { agentNameKey, upstreamDestination } from '../collection.ts';
 import { UNSPECIFIED } from '../context.ts';
 import { WindowRegistrar } from '../window.ts';
 import { activateWithApi } from '../extension.ts';
@@ -123,6 +123,14 @@ test('machine settings ignore workspace values and recognise policy or managed v
   const settings = collectionSettings({ inspect: (key: string) => ({ defaultValue: key === 'forwarder.port' ? 4319 : false, globalValue: key === 'collection.enabled' ? true : undefined }),
     get: (key: string) => key === 'collection.enabled' ? false : key === 'forwarder.port' ? 4319 : false } as any);
   assert.equal(settings.policyOff, true);
+});
+
+test('only a letters-and-digits agent-name key reaches the forwarder', () => {
+  const reader = (key: unknown) => ({ inspect: () => ({ defaultValue: '', globalValue: key }), get: () => key }) as any;
+  assert.equal(agentNameKey(reader('')), undefined);
+  assert.equal(agentNameKey(reader('short')), undefined);
+  assert.equal(agentNameKey(reader('has"quote0123456789')), undefined, 'A key that could break the OTTL statement is ignored.');
+  assert.equal(agentNameKey(reader('fixtureagentkey0123456789')), 'fixtureagentkey0123456789');
 });
 
 test('the upstream destination needs an HTTPS endpoint and a token scope', () => {

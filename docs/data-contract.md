@@ -13,7 +13,8 @@ On October 2, 2026, the verification fixture's signal names and metric kinds wer
 | `gen_ai.client.token.usage` | Histogram, tokens | Preserve separate `gen_ai.token.type` input/output observations; not additional model calls |
 | `copilot_chat.tool.call.count`, `copilot_chat.user.feedback.count` | Counters | Preserve cumulative monotonic OTLP Sums; do not sum repeated cumulative samples as new activity |
 | `copilot_chat.user.feedback` | Event carried as an OTLP log record | Keep allowed attributes, clear the body; not a portal review decision |
-| `execute_hook`, `gen_ai.client.inference.operation.details` | Documented span/event, respectively | Deliberately excluded by this project's narrower privacy contract |
+| `execute_hook` | Documented span | Keep the hook type, decision, and error type only; hook commands, input, and output are dropped |
+| `gen_ai.client.inference.operation.details` | Documented event | Deliberately excluded by this project's narrower privacy contract |
 
 The verifier additionally injects `example.unapproved.metric`, `CANARY-*` values, and unknown/private-shaped attributes as **negative controls**. These are not claimed to be native Copilot output. Its `service.version=0.0.0-verification` and `copilot_insights.config.version=verify-…` identify generated fixtures; the latter is a project-owned label, not a VS Code signal. Parent-agent token totals, child-model token totals, and independent histogram samples describe overlapping usage, not three different charges.
 
@@ -48,13 +49,21 @@ Everything not listed here is dropped. Scope attributes are always removed.
 | Signal | Records kept | Attributes kept |
 |---|---|---|
 | Resource (all signals) | Not applicable | `service.name`, `service.version`, `session.id`, `copilot_insights.organization.id` (always set by the central collector), `copilot_insights.project.id` (set only by the window gate), `copilot_insights.cohort.id`, `copilot_insights.config.version`, `copilot_insights.rollout.ring` |
-| Spans | Operations `invoke_agent`, `chat`, and `execute_tool`. Span names are replaced by the operation name; span events and status messages are removed. | Operation, provider, agent name and type, conversation ID, request and response model, finish reasons, input, output, cache, and reasoning token counts, tool name, type, and call ID, edit type, skill name, hashed MCP server name, MCP tool name, turn count, time to first token, error type |
+| Spans | Operations `invoke_agent`, `chat`, `execute_tool`, and `execute_hook`. Span names are replaced by the operation name; span events and status messages are removed. | Operation, provider, agent name and type, custom agent name as a keyed hash (below), conversation ID, request and response model, finish reasons, input, output, cache, and reasoning token counts, tool name, type, and call ID, hook type and decision, edit type, skill name, hashed MCP server name, MCP tool name, turn count, time to first token, error type |
 | Metrics | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, and the `copilot_chat.` metrics for tool call count and duration, agent invocation duration, agent turn count, session count, time to first token, user feedback count, edit acceptance count, and chat edit outcome count | Operation, provider, agent name, request and response model, token type, tool name, `success`, `rating`, edit source, edit outcome, language ID, error type |
 | Log events | `copilot_chat.user.feedback` and `copilot_chat.edit.feedback` only. Bodies are cleared. | `event.name`, `rating`, `outcome`, `language_id`, `edit_surface`, `participant`, `conversation_id`, `gen_ai.conversation.id` |
 
 Copilot emits other log events, such as inference details, tool calls, and agent turns, but they describe the same operations as the spans. Keeping them would invite double counting, so only feedback events, which have no span equivalent, pass.
 
 **Value rule.** A string attribute value is kept only if it starts with a letter or digit, contains only letters, digits, spaces, and `_ . : / + -`, does not contain `://`, and is at most 128 characters long. Anything else, such as an email address, a Windows path, a URL, or a sentence with punctuation, becomes `redacted`. The rule applies to resource, span, metric, and log attributes. It does not inspect values inside arrays.
+
+**Custom agent names.** For a custom agent, Copilot reports `gen_ai.agent.name` = "GitHub Copilot Chat", `github.copilot.agent.type` = `custom`, and the agent's own name in `copilot_chat.mode_name`. That name is written by a person and can contain customer or project details, so it never leaves in clear:
+
+- Without a key (the default), `copilot_chat.mode_name` is removed, as before.
+- With `CI_AGENT_NAME_KEY` set on the collector (the companion passes `copilotInsights.agentNames.hashKey`), `copilot_chat.mode_name` on custom-agent spans becomes `SHA256(key + ":" + name)` as 64 lowercase hex characters. An organization that wants to recognise its own agents computes the same value for each of its agent names with the same key.
+- `copilot_chat.mode_name` is removed for every other agent type; built-in agents keep `gen_ai.agent.name`.
+
+A keyed hash is a **pseudonym, not anonymization**: anyone holding the key can test guessed names, and the same name always gives the same value. Keep the key with the people allowed to resolve names, and rotate it if it leaks (earlier values then no longer match). The key must be 16–128 letters and digits.
 
 ## Excluded data
 

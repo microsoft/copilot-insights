@@ -34,7 +34,7 @@ processors:
     error_mode: propagate
     traces:
       span:
-        - 'attributes["gen_ai.operation.name"] != "invoke_agent" and attributes["gen_ai.operation.name"] != "chat" and attributes["gen_ai.operation.name"] != "execute_tool"'
+        - 'attributes["gen_ai.operation.name"] != "invoke_agent" and attributes["gen_ai.operation.name"] != "chat" and attributes["gen_ai.operation.name"] != "execute_tool" and attributes["gen_ai.operation.name"] != "execute_hook"'
       spanevent:
         - 'true'
     metrics:
@@ -59,7 +59,12 @@ processors:
           - keep_keys(attributes, [])
       - context: span
         statements:
-          - keep_keys(attributes, ["gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.agent.name", "gen_ai.conversation.id", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.response.finish_reasons", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens", "gen_ai.tool.name", "gen_ai.tool.type", "gen_ai.tool.call.id", "github.copilot.agent.type", "github.copilot.tool.parameters.edit_type", "github.copilot.tool.parameters.skill_name", "github.copilot.tool.parameters.mcp_server_name_hash", "github.copilot.tool.parameters.mcp_tool_name", "copilot_chat.turn_count", "copilot_chat.time_to_first_token", "error.type"])
+          # A custom agent's own name can contain customer or project details. With CI_AGENT_NAME_KEY set, it is
+          # replaced by SHA256(key + ":" + name), lowercase hex, a keyed pseudonym; otherwise, and for every other
+          # agent type, it is removed. Built-in agents keep gen_ai.agent.name. The key must be letters and digits.
+          - 'set(attributes["copilot_chat.mode_name"], SHA256(Concat(["${env:CI_AGENT_NAME_KEY:-}", ":", attributes["copilot_chat.mode_name"]], ""))) where attributes["github.copilot.agent.type"] == "custom" and IsString(attributes["copilot_chat.mode_name"]) and "${env:CI_AGENT_NAME_KEY:-}" != ""'
+          - 'delete_key(attributes, "copilot_chat.mode_name") where attributes["github.copilot.agent.type"] != "custom" or "${env:CI_AGENT_NAME_KEY:-}" == ""'
+          - keep_keys(attributes, ["gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.agent.name", "gen_ai.conversation.id", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.response.finish_reasons", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens", "gen_ai.tool.name", "gen_ai.tool.type", "gen_ai.tool.call.id", "github.copilot.agent.type", "copilot_chat.mode_name", "copilot_chat.hook_type", "github.copilot.hook.decision", "github.copilot.tool.parameters.edit_type", "github.copilot.tool.parameters.skill_name", "github.copilot.tool.parameters.mcp_server_name_hash", "github.copilot.tool.parameters.mcp_tool_name", "copilot_chat.turn_count", "copilot_chat.time_to_first_token", "error.type"])
           - *validate_values
           # Span names embed model and tool names; the operation attribute is the reviewed equivalent.
           - set(name, attributes["gen_ai.operation.name"])

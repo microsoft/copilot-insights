@@ -26,6 +26,12 @@ export function upstreamDestination(configuration: Reader): Destination | undefi
   return { profileFile: 'forwarder.yaml', environment: { CI_UPSTREAM_ENDPOINT: endpoint, CI_UPSTREAM_SCOPE: scope, AZURE_TOKEN_CREDENTIALS: 'AzureCLICredential' } };
 }
 
+/** The agent-name key, when valid: 16-128 letters and digits, so it can be placed in the collector's OTTL statement. */
+export function agentNameKey(configuration: Reader): string | undefined {
+  const key = machineSetting<string>(configuration, 'agentNames.hashKey').value;
+  return typeof key === 'string' && /^[A-Za-z0-9]{16,128}$/.test(key) ? key : undefined;
+}
+
 export interface CollectionHooks {
   /** The destination for the selected profile; extended by other profiles. */
   destination(configuration: Reader): Promise<Destination | undefined>;
@@ -79,6 +85,8 @@ export class Collection {
         executablePath: machineSetting<string>(configuration, 'forwarder.executablePath').value || undefined,
       };
       if (this.hooks.extend) config = await this.hooks.extend(configuration, config);
+      const key = agentNameKey(configuration);
+      if (key) config = { ...config, environment: { ...config.environment, CI_AGENT_NAME_KEY: key } };
       forwarder = await this.supervisor.tick(config);
       if (lifecycle.wrote.length && !this.promptedReload) {
         this.promptedReload = true;

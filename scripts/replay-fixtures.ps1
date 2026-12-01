@@ -192,8 +192,13 @@ function Test-Records($expected, $records, [string[]] $rawLines) {
     }
     foreach ($check in @($expected.absentAttributes)) {
         if (-not $check) { continue }
-        if (@(Get-SignalAttributeSets $records $check.signal | Where-Object { $_.ContainsKey($check.attribute) })) {
-            $failures.Add("Attribute $($check.attribute) must not appear on any $($check.signal).")
+        $where = if ($check.where) { $check.where } else { @{} }
+        $matching = @(Get-SignalAttributeSets $records $check.signal | Where-Object {
+                $attributes = $_
+                -not @(@($where.Keys) | Where-Object { $attributes[$_] -ne $where[$_] })
+            })
+        if (@($matching | Where-Object { $_.ContainsKey($check.attribute) })) {
+            $failures.Add("Attribute $($check.attribute) must not appear on any $($check.signal)$(if ($check.where) { " matching $($where | ConvertTo-Json -Compress)" }).")
         }
     }
     foreach ($text in @($expected.absentText)) {

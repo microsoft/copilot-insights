@@ -39,7 +39,7 @@ Test-Case 'Resources use the documented service and explicit fixture provenance'
     }
 }
 
-Test-Case 'Span operation types match the VS Code guide, including the rejected hook' {
+Test-Case 'Span operation types match the VS Code guide, including the hook' {
     $operations = @($spans | ForEach-Object { Get-StringAttribute $_.attributes 'gen_ai.operation.name' } | Sort-Object)
     Assert-That (($operations -join ',') -eq 'chat,execute_hook,execute_tool,invoke_agent') 'Unexpected span operation.'
     foreach ($span in $spans) {

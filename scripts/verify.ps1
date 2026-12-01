@@ -163,8 +163,12 @@ $traces = @{
                             startTimeUnixNano = Get-TimeNs -2200; endTimeUnixNano = Get-TimeNs -2100
                             attributes = @(
                                 New-StringAttribute 'gen_ai.operation.name' 'execute_hook'
+                                New-StringAttribute 'gen_ai.conversation.id' $conversationId
+                                New-StringAttribute 'copilot_chat.hook_type' 'PreToolUse'
+                                New-StringAttribute 'github.copilot.hook.decision' 'allow'
                                 New-StringAttribute 'copilot_chat.hook_command' "$canary-hook-command"
                                 New-StringAttribute 'copilot_chat.hook_input' "$canary-hook-input"
+                                New-StringAttribute 'copilot_chat.hook_output' "$canary-hook-output"
                             )
                         }
                     )
@@ -354,7 +358,7 @@ if ($remote) {
     Write-Host "Sent synthetic telemetry for conversation $conversationId."
     Write-Host 'Acceptance does not prove storage. After ingestion delay, run in the Log Analytics workspace:'
     Write-Host "  union AppDependencies, AppRequests | where TimeGenerated > ago(1h) | where tostring(Properties['gen_ai.conversation.id']) == '$conversationId' | project TimeGenerated, Name, Properties"
-    Write-Host 'Expect three rows (invoke_agent, chat, execute_tool). Check the four fixture metric families and one feedback log too:'
+    Write-Host 'Expect four rows (invoke_agent, chat, execute_tool, execute_hook). Check the four fixture metric families and one feedback log too:'
     Write-Host "  AppMetrics | where TimeGenerated > ago(1h) | where tostring(Properties['copilot_insights.config.version']) == '$configVersion' | summarize Records=count() by Name"
     Write-Host "  AppTraces | where TimeGenerated > ago(1h) | where tostring(Properties['copilot_insights.config.version']) == '$configVersion' | project TimeGenerated, Event=tostring(Properties['event.name']), Message"
     Write-Host 'Then confirm no canary was stored; expect zero rows. An empty workspace alone is not a passing privacy check:'
@@ -378,8 +382,11 @@ Assert-True (-not (Select-String -LiteralPath $OutputPath, $MetricsPath -SimpleM
 $resourceSpans = @($spanBatches | ForEach-Object { $_.resourceSpans } | Where-Object { (Get-AttributeValue $_.resource.attributes 'copilot_insights.config.version').stringValue -eq $configVersion })
 $spans = @($resourceSpans | ForEach-Object { $_.scopeSpans } | ForEach-Object { $_.spans })
 $names = @($spans | ForEach-Object name | Sort-Object)
-Assert-True (($names -join ',') -eq 'chat,execute_tool,invoke_agent') "Approved operations kept with normalized span names ($($names -join ', '))"
+Assert-True (($names -join ',') -eq 'chat,execute_hook,execute_tool,invoke_agent') "Approved operations kept with normalized span names ($($names -join ', '))"
 Assert-True (-not ($spans | Where-Object { Get-OptionalProperty $_ 'events' })) 'Span events removed'
+$hook = $spans | Where-Object name -eq 'execute_hook' | Select-Object -First 1
+$hookKeys = @($hook.attributes | ForEach-Object key | Sort-Object)
+Assert-True (($hookKeys -join ',') -eq 'copilot_chat.hook_type,gen_ai.conversation.id,gen_ai.operation.name,github.copilot.hook.decision') "Hook span keeps only its type, decision, and correlation ($($hookKeys -join ', '))"
 
 $chat = $spans | Where-Object name -eq 'chat' | Select-Object -First 1
 Assert-True ((Get-AttributeValue $chat.attributes 'gen_ai.usage.input_tokens').intValue -eq '1200') 'Token counts preserved as integers'
