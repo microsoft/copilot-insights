@@ -44,6 +44,16 @@ Loopback is not proof of process identity. Another process running as the same u
 
 **Window-scoped collection.** Copilot's OpenTelemetry settings are application-wide, so every VS Code window exports to the same forwarder. In `projectWindows` mode the [companion-supervised](client-setup.md#companion-managed-collection) slim forwarder adds the `windowgate` processor ([collector/components/windowgate](../collector/components/windowgate), [overlay](../collector/config/windowgate.yaml)) before the allow-list: it passes records only from windows the companion registered with a project, from the registration's start onward, and drops everything else on the device. The companion registers windows over a loopback control API protected by a per-start random token; like the OTLP receiver, this keeps casual local callers out but does not prove process identity, so a same-user process could register a window. The gate decides which windows leave the device; it is not an authorization boundary for the project label it sets.
 
+### Direct export to Azure Monitor
+
+Teams that do not run a central collector can select the [`directAzure` profile](../collector/config/direct-azure.yaml) (`copilotInsights.forwarder.profile`), in which the forwarder exports straight to their own Application Insights resource. The same `base.yaml` privacy pipeline runs first, but the guarantees are weaker, and they are stated here so they are read with the feature:
+
+- **The device is the only filter.** There is no server-side second pass, no authenticated ingress, and no server-assigned organization: the forwarder sets `copilot_insights.organization.id` from `copilotInsights.directAzure.organizationId`, and any project label comes only from the [window gate](#client-and-forwarder).
+- **A connection string is a send credential.** Anyone who holds it can send data that looks genuine. The companion keeps it in VS Code SecretStorage and passes it to the forwarder only through its environment; it is never written to settings, files, logs, or the status, which reports only the ingestion host. A new destination, or one changed by a different writer, is announced with the writer and the host.
+- **Prefer Entra ingestion or the central collector where that matters.** With `copilotInsights.directAzure.useEntra`, the [`direct-azure-entra.yaml`](../collector/config/direct-azure-entra.yaml) overlay authenticates with the participant's Azure CLI sign-in, so the resource can disable local authentication and a leaked connection string alone cannot send data.
+
+[`scripts/tests/direct-azure.tests.ps1`](../scripts/tests/direct-azure.tests.ps1) runs the profile against a stand-in ingestion endpoint and checks the exported envelopes for canaries; it does not qualify a live Application Insights resource.
+
 ## Ingestion protocol
 
 Use OTLP (the OpenTelemetry protocol) over HTTP. Copilot sends JSON by default and the forwarder sends protobuf; the receiver accepts both. The reference collector serves the standard signal paths at its root, so clients are configured with the base URL only (illustratively `https://telemetry.example.org`):

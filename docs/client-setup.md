@@ -41,13 +41,18 @@ The [project companion](../extensions/project-context) can manage collection its
 | `copilotInsights.collection.optOut` | `false` | Turn collection off on this machine; always wins over `enabled` |
 | `copilotInsights.collection.scope` | `"allWindows"` | `"projectWindows"` collects only from windows with a project marker ([below](#window-scoped-collection)) |
 | `copilotInsights.forwarder.port` | `4319` | Loopback port Copilot exports to |
-| `copilotInsights.forwarder.profile` | `"upstream"` | Destination profile; `upstream` forwards to a central collector |
+| `copilotInsights.forwarder.profile` | `"upstream"` | Destination profile: `upstream` forwards to a central collector; `directAzure` exports to your own Application Insights ([trust trade-off](architecture.md#direct-export-to-azure-monitor)) |
 | `copilotInsights.forwarder.upstreamEndpoint` | `""` | HTTPS central collector endpoint (`upstream`) |
 | `copilotInsights.forwarder.upstreamScope` | `""` | Entra token scope for that collector, as for `setup-client.ps1 -Scope` |
+| `copilotInsights.directAzure.organizationId` | `""` | Organization ID set on every record (`directAzure`) |
+| `copilotInsights.directAzure.useEntra` | `false` | Authenticate `directAzure` ingestion with the Azure CLI sign-in |
+| `copilotInsights.agentNames.hashKey` | `""` | Key for [custom agent name pseudonyms](data-contract.md#reference-allow-lists); without it custom names are dropped |
 | `copilotInsights.forwarder.downloadBaseUrl` | the project's GitHub releases | Mirror for the forwarder binary (HTTPS, or HTTP on loopback) |
 | `copilotInsights.forwarder.executablePath` | `""` | A forwarder binary an administrator deployed; nothing is downloaded |
 
 Machine settings are read from user scope only, so a workspace cannot change them. A policy or managed value for `enabled` or `optOut` is recognised and reported.
+
+For `directAzure`, run **Copilot Insights: Set Application Insights Connection String**. The connection string is kept in VS Code SecretStorage, never in settings, and reaches only the forwarder's environment; **Clear Application Insights Connection String** removes it. Another extension can set it through the [API](#status-and-api) (`setDestination`); you are told the writer and the ingestion host the first time and whenever a different writer or host replaces it.
 
 When collection is enabled, VS Code telemetry is on, and a destination is configured, the companion:
 
@@ -91,10 +96,11 @@ Other extensions get a versioned API from `vscode.extensions.getExtension(<compa
 ```ts
 interface CopilotInsightsApi {
   readonly apiVersion: 1;
-  getStatus(): { state: string; reason?: string; projectWindow: boolean; companionVersion: string; lastExportAt?: number;
+  getStatus(): { state: string; reason?: string; projectWindow: boolean; companionVersion: string; destination?: string; lastExportAt?: number;
     dropped?: { held: number; gated: number; exportFailed: number } };
   onDidChangeStatus(listener: () => unknown): { dispose(): unknown };
   setCollection(change: { enabled?: boolean | null; optOut?: boolean | null }, writer: string): Promise<'applied' | 'policy' | 'user-set'>;
+  setDestination(change: { connectionString: string | null }, writer: string): Promise<'applied' | 'invalid'>;
 }
 ```
 

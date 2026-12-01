@@ -12,6 +12,8 @@ export interface Status {
   /** This window has a project marker. */
   projectWindow: boolean;
   companionVersion: string;
+  /** Host the forwarder exports to; never a credential. */
+  destination?: string;
   lastExportAt?: number;
   dropped?: { held: number; gated: number; exportFailed: number };
 }
@@ -69,7 +71,7 @@ export class StatusTracker {
     }
     this.samples = this.samples.filter((sample) => now - sample.at <= EXPORT_WINDOW_MS);
     const dropped = { held: probes.gate?.held ?? 0, gated: probes.gate?.gated ?? 0, exportFailed: probes.exporter?.failed ?? 0 };
-    const extra = { ...(this.lastExportAt ? { lastExportAt: this.lastExportAt } : {}), dropped };
+    const extra = { ...(snapshot.destinationHost ? { destination: snapshot.destinationHost } : {}), ...(this.lastExportAt ? { lastExportAt: this.lastExportAt } : {}), dropped };
     if (this.downSince !== undefined && now - this.downSince > FORWARDER_GRACE_MS) {
       return { ...base, ...extra, state: 'forwarder-down', reason: role?.role === 'down' ? role.reason : 'unreachable' };
     }

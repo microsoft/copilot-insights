@@ -28,7 +28,9 @@
       { "command": "copilotInsights.clearProject", "title": "Copilot Insights: Clear Project (Unattributed)" },
       { "command": "copilotInsights.reloadForProject", "title": "Copilot Insights: Reload for Project Change" },
       { "command": "copilotInsights.publishContext", "title": "Copilot Insights: Register This Window" },
-      { "command": "copilotInsights.showStatus", "title": "Copilot Insights: Show Collection Status" }
+      { "command": "copilotInsights.showStatus", "title": "Copilot Insights: Show Collection Status" },
+      { "command": "copilotInsights.setDirectAzureConnection", "title": "Copilot Insights: Set Application Insights Connection String" },
+      { "command": "copilotInsights.clearDirectAzureConnection", "title": "Copilot Insights: Clear Application Insights Connection String" }
     ],
     "configuration": {
       "title": "Copilot Insights",
@@ -42,11 +44,13 @@
         "copilotInsights.collection.optOut": { "type": "boolean", "default": false, "scope": "machine", "markdownDescription": "Stop collection on this machine and remove the Copilot settings the companion wrote. Always wins over `#copilotInsights.collection.enabled#`." },
         "copilotInsights.collection.scope": { "type": "string", "enum": ["allWindows", "projectWindows"], "enumDescriptions": ["Collect from every VS Code window on this machine.", "Collect only from windows with a project marker (.copilot-insights/project.json); the forwarder drops everything else on the device."], "default": "allWindows", "scope": "machine", "description": "Which windows' Copilot activity leaves this machine." },
         "copilotInsights.forwarder.port": { "type": "number", "default": 4319, "minimum": 1025, "maximum": 65535, "scope": "machine", "description": "Loopback port of the local forwarder's OTLP/HTTP receiver that Copilot exports to." },
-        "copilotInsights.forwarder.profile": { "type": "string", "enum": ["upstream"], "enumDescriptions": ["Forward to a central Copilot Insights collector with a Microsoft Entra token from the Azure CLI."], "default": "upstream", "scope": "machine", "description": "Where the local forwarder sends the filtered telemetry." },
+        "copilotInsights.forwarder.profile": { "type": "string", "enum": ["upstream", "directAzure"], "enumDescriptions": ["Forward to a central Copilot Insights collector with a Microsoft Entra token from the Azure CLI.", "Export straight to an Application Insights resource. The device is the only filter; see the client setup guide."], "default": "upstream", "scope": "machine", "description": "Where the local forwarder sends the filtered telemetry." },
         "copilotInsights.forwarder.upstreamEndpoint": { "type": "string", "default": "", "scope": "machine", "description": "HTTPS endpoint of the central collector for the upstream profile, from your administrator." },
         "copilotInsights.forwarder.upstreamScope": { "type": "string", "default": "", "scope": "machine", "description": "Entra token scope for the central collector, such as api://<application-id>/Telemetry.Write, from your administrator." },
         "copilotInsights.forwarder.downloadBaseUrl": { "type": "string", "default": "https://github.com/microsoft/copilot-insights/releases/download", "scope": "machine", "description": "Release download base for the forwarder binary, for mirrors. The binary is always verified against checksums built into the companion." },
         "copilotInsights.forwarder.executablePath": { "type": "string", "default": "", "scope": "machine", "description": "Path to a forwarder binary an administrator deployed. When set, nothing is downloaded and the companion does not verify the binary." },
+        "copilotInsights.directAzure.organizationId": { "type": "string", "default": "", "scope": "machine", "description": "Organization ID the forwarder sets on every record for the directAzure profile, where no central collector assigns one." },
+        "copilotInsights.directAzure.useEntra": { "type": "boolean", "default": false, "scope": "machine", "description": "Authenticate directAzure ingestion with the Azure CLI sign-in (Microsoft Entra) instead of the connection string alone." },
         "copilotInsights.agentNames.hashKey": { "type": "string", "default": "", "scope": "machine", "markdownDescription": "Key (16-128 letters and digits) for custom agent names. When set, the forwarder replaces a custom agent's name with `SHA256(key + \":\" + name)` instead of dropping it. This is a pseudonym: anyone with the key can test guessed names." }
       }
     }

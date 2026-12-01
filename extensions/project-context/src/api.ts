@@ -22,6 +22,12 @@ export interface CopilotInsightsApi {
    * the value directly (it is left alone), and 'applied' otherwise.
    */
   setCollection(change: CollectionChange, writer: string): Promise<SetResult>;
+  /**
+   * Stores (or with null, clears) the direct Azure Monitor connection string in SecretStorage on behalf of `writer`.
+   * The first time a writer sets it, or when a different writer or host replaces it, the user is notified with the
+   * writer and the ingestion host. Returns 'invalid' for a malformed or non-HTTPS connection string.
+   */
+  setDestination(change: { connectionString: string | null }, writer: string): Promise<'applied' | 'invalid'>;
 }
 
 export class Emitter {

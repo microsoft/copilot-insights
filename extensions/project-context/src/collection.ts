@@ -9,10 +9,12 @@ export interface CollectionSnapshot {
   settings: CollectionSettings;
   lifecycle: CollectionState;
   forwarder?: ForwarderRole;
+  /** The destination host (central collector or ingestion host), never a credential. */
+  destinationHost?: string;
   checkedAt: number;
 }
 
-export interface Destination { profileFile: string; environment: Record<string, string> }
+export interface Destination { profileFile: string; overlays?: string[]; environment: Record<string, string>; host?: string }
 
 /** The upstream (central collector) destination, or undefined when it is not configured or invalid. */
 export function upstreamDestination(configuration: Reader): Destination | undefined {
@@ -23,7 +25,7 @@ export function upstreamDestination(configuration: Reader): Destination | undefi
     const url = new URL(endpoint);
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return undefined;
   } catch { return undefined; }
-  return { profileFile: 'forwarder.yaml', environment: { CI_UPSTREAM_ENDPOINT: endpoint, CI_UPSTREAM_SCOPE: scope, AZURE_TOKEN_CREDENTIALS: 'AzureCLICredential' } };
+  return { profileFile: 'forwarder.yaml', host: new URL(endpoint).hostname, environment: { CI_UPSTREAM_ENDPOINT: endpoint, CI_UPSTREAM_SCOPE: scope, AZURE_TOKEN_CREDENTIALS: 'AzureCLICredential' } };
 }
 
 /** The agent-name key, when valid: 16-128 letters and digits, so it can be placed in the collector's OTTL statement. */
@@ -80,7 +82,7 @@ export class Collection {
     let forwarder: ForwarderRole | undefined;
     if (lifecycle.state === 'applied' && destination) {
       let config: ForwarderConfig = {
-        port: settings.port, profileFile: destination.profileFile, overlays: [], environment: { ...destination.environment },
+        port: settings.port, profileFile: destination.profileFile, overlays: [...(destination.overlays ?? [])], environment: { ...destination.environment },
         downloadBaseUrl: machineSetting<string>(configuration, 'forwarder.downloadBaseUrl').value,
         executablePath: machineSetting<string>(configuration, 'forwarder.executablePath').value || undefined,
       };
@@ -97,7 +99,7 @@ export class Collection {
       // An environment conflict in this window stops only this window; settings other windows use stay as they are.
       await this.supervisor.stop();
     }
-    this.snapshot = { settings, lifecycle, forwarder, checkedAt: Date.now() };
+    this.snapshot = { settings, lifecycle, forwarder, ...(destination?.host ? { destinationHost: destination.host } : {}), checkedAt: Date.now() };
     await this.hooks.changed?.(this.snapshot);
     return this.snapshot;
   }

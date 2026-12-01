@@ -164,7 +164,7 @@ test('with collection enabled the companion reports its status, sends a heartbea
   assert.ok(beat, 'A heartbeat is sent through the forwarder.');
   assert.deepEqual(beat.body.resourceLogs[0].scopeLogs[0].logRecords[0].attributes.map(({ key, value }: any) => `${key}=${value.stringValue}`),
     ['event.name=copilot_insights.heartbeat', 'state=active', 'companion.version=9.9.9']);
-  assert.deepEqual(Object.keys(extension.api).sort(), ['apiVersion', 'getStatus', 'onDidChangeStatus', 'setCollection']);
+  assert.deepEqual(Object.keys(extension.api).sort(), ['apiVersion', 'getStatus', 'onDidChangeStatus', 'setCollection', 'setDestination']);
 
   let changes = 0;
   extension.api.onDidChangeStatus(() => { changes++; });

@@ -2,6 +2,7 @@
 #   --config=base.yaml --config=local.yaml       (localhost quick start, no authentication)
 #   --config=base.yaml --config=azure.yaml       (authenticated ingestion, Azure Monitor export)
 #   --config=base.yaml --config=forwarder.yaml   (participant machine: filter, then forward with a token)
+#   --config=base.yaml --config=direct-azure.yaml (participant machine: filter, then export to Application Insights)
 # Profiles add exporters, extensions, and listener settings only, so every deployment applies the same filters.
 # Overlays layer on a profile: windowgate.yaml (desktop forwarder only) passes only registered project windows.
 

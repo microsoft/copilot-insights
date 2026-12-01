@@ -5,6 +5,7 @@ import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, type WindowRegistration } from './window.ts';
 import { StatusTracker, probe, sendHeartbeat, type Status } from './status.ts';
 import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
+import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
 import type { ForwarderDeps } from './forwarder.ts';
 
 type VSCode = typeof import('vscode');
@@ -186,7 +187,8 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
         && await sendHeartbeat(fetcher, snapshot.settings.port, current, vscode.env.sessionId)) lastHeartbeat = Date.now();
     };
     const hooks: CollectionHooks = {
-      destination: async (configuration) => upstreamDestination(configuration),
+      destination: async (configuration) => machineSetting<string>(configuration, 'forwarder.profile').value === 'directAzure'
+        ? directAzureDestination(configuration, context.secrets) : upstreamDestination(configuration),
       extend: (_configuration, config) => ({ ...config, overlays: [...config.overlays, ...(scopeOf() === 'projectWindows' ? ['windowgate.yaml'] : []), 'telemetry.yaml'] }),
       changed: afterEvaluation,
     };
@@ -203,6 +205,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     context.subscriptions.push(
       vscode.workspace.onDidChangeConfiguration((event) => { if (COLLECTION_SECTIONS.some((section) => event.affectsConfiguration(section))) void active.refresh(); }),
       vscode.env.onDidChangeTelemetryEnabled(() => { void active.refresh(); }),
+      ...(context.secrets?.onDidChange ? [context.secrets.onDidChange((event) => { if (event.key === SECRET_KEY) void active.refresh(); })] : []),
       { dispose() { clearInterval(collectionTimer); void active.dispose(); } },
     );
     await active.refresh();
@@ -219,11 +222,25 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       await collection?.refresh();
       return result;
     },
+    async setDestination(change, writer) {
+      if (!globalState || !context.secrets) throw new Error('Collection is not available in this host.');
+      const result = await setConnectionString(context.secrets, globalState, change.connectionString, writer,
+        (message) => { void vscode.window.showInformationMessage(message); });
+      await collection?.refresh();
+      return result;
+    },
   };
   context.subscriptions.push(vscode.commands.registerCommand('copilotInsights.showStatus', () => {
-    const { state, reason } = api.getStatus();
-    void vscode.window.showInformationMessage(`Copilot Insights collection: ${state}${reason ? ` (${reason})` : ''}.`);
-  }));
+    const { state, reason, destination } = api.getStatus();
+    void vscode.window.showInformationMessage(`Copilot Insights collection: ${state}${reason ? ` (${reason})` : ''}${destination ? `, exporting to ${destination}` : ''}.`);
+  }), vscode.commands.registerCommand('copilotInsights.setDirectAzureConnection', async () => {
+    const value = await vscode.window.showInputBox({
+      title: 'Copilot Insights: Application Insights connection string', password: true, ignoreFocusOut: true,
+      prompt: 'Stored in VS Code secret storage on this machine and passed only to the local forwarder.',
+      validateInput: (input) => ingestionHost(input) ? undefined : 'Paste a connection string with an InstrumentationKey and an HTTPS IngestionEndpoint.',
+    });
+    if (value) await api.setDestination({ connectionString: value }, 'user');
+  }), vscode.commands.registerCommand('copilotInsights.clearDirectAzureConnection', () => api.setDestination({ connectionString: null }, 'user')));
   return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState, api };
 }
 
