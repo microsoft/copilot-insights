@@ -1,6 +1,8 @@
 import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextMarkerDocument, projectFromDocument, connectionSettings, publishWindow, identifier,
   type Connection, type Fetcher, type Registration } from './context.ts';
-import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks } from './collection.ts';
+import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
+import { machineSetting } from './lifecycle.ts';
+import { WindowRegistrar, type WindowRegistration } from './window.ts';
 import type { ForwarderDeps } from './forwarder.ts';
 
 type VSCode = typeof import('vscode');
@@ -142,9 +144,11 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateWindow('workspace')),
   );
+  let markerChanged = () => {};
   if (folder) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, PROJECT_PATH));
-    context.subscriptions.push(watcher, watcher.onDidCreate(() => register()), watcher.onDidChange(() => register()), watcher.onDidDelete(() => register()));
+    const changed = () => { void register(); markerChanged(); };
+    context.subscriptions.push(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
   }
   const timer = setInterval(() => { void register(); }, 30_000);
   timer.unref?.();
@@ -152,8 +156,24 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
   await register();
 
   let collection: Collection | undefined;
+  let windowState: WindowRegistration | undefined;
   if (context.globalState && context.globalStorageUri) {
-    const hooks: CollectionHooks = { destination: async (configuration) => upstreamDestination(configuration) };
+    const registrar = new WindowRegistrar(vscode.env.sessionId, Math.round(performance.timeOrigin), markerFromDocument(await readDocument()), fetcher);
+    let windowQueue: Promise<unknown> = Promise.resolve();
+    const scopeOf = () => machineSetting<string>(vscode.workspace.getConfiguration('copilotInsights'), 'collection.scope').value === 'projectWindows' ? 'projectWindows' : 'allWindows';
+    const syncWindow = (snapshot: CollectionSnapshot) => {
+      windowQueue = windowQueue.catch(() => {}).then(async () => {
+        const gated = scopeOf() === 'projectWindows' && snapshot.lifecycle.state === 'applied' && snapshot.forwarder && snapshot.forwarder.role !== 'down';
+        const token = await collection?.supervisor.controlToken();
+        windowState = gated && token ? await registrar.sync(markerFromDocument(await readDocument()), token) : await registrar.clear(token);
+      });
+      return windowQueue;
+    };
+    const hooks: CollectionHooks = {
+      destination: async (configuration) => upstreamDestination(configuration),
+      extend: (_configuration, config) => scopeOf() === 'projectWindows' ? { ...config, overlays: [...config.overlays, 'windowgate.yaml'] } : config,
+      changed: (snapshot) => { void syncWindow(snapshot); },
+    };
     collection = new Collection(vscode, context.globalState, {
       storagePath: context.globalStorageUri.fsPath, extensionPath: context.extensionPath ?? '', fetch: fetcher,
       spawn: host.spawn ?? ((command, args, options) => require('node:child_process').spawn(command, args, options)),
@@ -161,6 +181,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       isAlive: host.isAlive ?? processAlive, parentEnvironment: host.parentEnvironment ?? process.env,
     }, hooks);
     const active = collection;
+    markerChanged = () => { void active.refresh(); };
     const collectionTimer = setInterval(() => { void active.refresh(); }, 30_000);
     collectionTimer.unref?.();
     context.subscriptions.push(
@@ -170,7 +191,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     );
     await active.refresh();
   }
-  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection };
+  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState };
 }
 
 export async function activate(context: ExtensionContext) { return activateWithApi(require('vscode'), context); }

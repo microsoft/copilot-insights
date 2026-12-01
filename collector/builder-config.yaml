@@ -18,6 +18,10 @@ processors:
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/resourceprocessor v0.164.1
   - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/processor/transformprocessor v0.164.1
+  # Local: collector/components.
+  - gomod: github.com/microsoft/copilot-insights/collector/components v0.0.0
+    import: github.com/microsoft/copilot-insights/collector/components/windowgate
+    path: ./components
 
 exporters:
   - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.164.0

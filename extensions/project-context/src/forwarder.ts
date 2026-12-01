@@ -146,6 +146,7 @@ export class ForwarderSupervisor {
   private child: ChildLike | undefined;
   private leading = false;
   private exited = false;
+  private signature: string | undefined;
   private readonly deps: ForwarderDeps;
 
   constructor(deps: ForwarderDeps) { this.deps = deps; }
@@ -161,7 +162,13 @@ export class ForwarderSupervisor {
   /** One supervision step: use a healthy forwarder, or lead and start one. Call every 30 seconds. */
   async tick(config: ForwarderConfig): Promise<ForwarderRole> {
     const { deps } = this;
-    if (this.child && !this.exited) return { role: 'leader', pid: this.child.pid };
+    const signature = JSON.stringify([config.port, config.profileFile, config.overlays, config.environment, config.executablePath ?? '']);
+    if (this.child && !this.exited) {
+      if (signature === this.signature) return { role: 'leader', pid: this.child.pid };
+      // The configuration changed (for example the collection scope): restart with the new one.
+      this.child.kill();
+      this.child = undefined;
+    }
     if (!this.leading && await healthy(deps.fetch)) return { role: 'follower' };
     await mkdir(deps.storagePath, { recursive: true });
     if (!this.leading && !await acquireLock(this.lockPath, deps.pid, deps.isAlive)) return { role: 'down', reason: 'starting' };
@@ -178,6 +185,7 @@ export class ForwarderSupervisor {
     this.exited = false;
     const child = deps.spawn(binary, args, { env: childEnvironment(deps.parentEnvironment, config, join(logDirectory, 'forwarder.log'), token), stdio: 'ignore', detached: false, windowsHide: true });
     this.child = child;
+    this.signature = signature;
     child.once('exit', () => { if (this.child === child) this.exited = true; });
     return { role: 'leader', pid: child.pid };
   }

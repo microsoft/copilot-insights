@@ -47,7 +47,7 @@ Everything not listed here is dropped. Scope attributes are always removed.
 
 | Signal | Records kept | Attributes kept |
 |---|---|---|
-| Resource (all signals) | Not applicable | `service.name`, `service.version`, `session.id`, `copilot_insights.organization.id` (always set by the central collector), `copilot_insights.cohort.id`, `copilot_insights.config.version`, `copilot_insights.rollout.ring` |
+| Resource (all signals) | Not applicable | `service.name`, `service.version`, `session.id`, `copilot_insights.organization.id` (always set by the central collector), `copilot_insights.project.id` (set only by the window gate), `copilot_insights.cohort.id`, `copilot_insights.config.version`, `copilot_insights.rollout.ring` |
 | Spans | Operations `invoke_agent`, `chat`, and `execute_tool`. Span names are replaced by the operation name; span events and status messages are removed. | Operation, provider, agent name and type, conversation ID, request and response model, finish reasons, input, output, cache, and reasoning token counts, tool name, type, and call ID, edit type, skill name, hashed MCP server name, MCP tool name, turn count, time to first token, error type |
 | Metrics | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, and the `copilot_chat.` metrics for tool call count and duration, agent invocation duration, agent turn count, session count, time to first token, user feedback count, edit acceptance count, and chat edit outcome count | Operation, provider, agent name, request and response model, token type, tool name, `success`, `rating`, edit source, edit outcome, language ID, error type |
 | Log events | `copilot_chat.user.feedback` and `copilot_chat.edit.feedback` only. Bodies are cleared. | `event.name`, `rating`, `outcome`, `language_id`, `edit_surface`, `participant`, `conversation_id`, `gen_ai.conversation.id` |
@@ -77,6 +77,7 @@ Project-specific labels, set by the setup script through the `github.copilot.cha
 | Attribute | Meaning |
 |---|---|
 | `copilot_insights.organization.id` | Organization label; the forwarder removes any client value, and the central collector sets its deployment value |
+| `copilot_insights.project.id` | Project of a registered window, set only by the forwarder's [window gate](client-setup.md#window-scoped-collection) in `projectWindows` mode. Every pipeline first removes any client-supplied value, so a central collector never stores one; its server-side [project registry](projects.md) stays authoritative. With the direct Azure Monitor profile the gate's value is the only project source. |
 | `copilot_insights.cohort.id` | Approved pilot/team cohort where assignment is accurate (`-Cohort`) |
 | `copilot_insights.config.version` | Setup/configuration revision |
 | `copilot_insights.rollout.ring` | `local`, `pilot`, or another approved rollout group (`-Ring`) |

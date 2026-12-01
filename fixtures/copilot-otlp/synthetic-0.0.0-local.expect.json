@@ -21,6 +21,23 @@
         { "signal": "span", "attribute": "gen_ai.tool.call.arguments" }
       ],
       "absentText": ["CANARY-"]
+    },
+    "windowgate": {
+      "description": "base.yaml + local.yaml + windowgate.yaml on otelcol-ci, with the fixture's window registered.",
+      "windows": [{ "session": "{session:session-00000000000000000000000000000001}", "project": "contoso.alpha" }],
+      "spans": ["chat", "execute_tool", "invoke_agent", "invoke_agent"],
+      "metrics": ["copilot_chat.tool.call.count"],
+      "logs": ["copilot_chat.user.feedback"],
+      "present": [
+        { "signal": "resource", "attribute": "copilot_insights.organization.id", "value": "{organization}" },
+        { "signal": "resource", "attribute": "copilot_insights.project.id", "value": "contoso.alpha" },
+        { "signal": "span", "where": { "gen_ai.operation.name": "chat" }, "attribute": "gen_ai.request.model", "value": "example-model" }
+      ],
+      "absentAttributes": [
+        { "signal": "resource", "attribute": "host.name" },
+        { "signal": "span", "attribute": "copilot_chat.mode_name" }
+      ],
+      "absentText": ["CANARY-"]
     }
   }
 }

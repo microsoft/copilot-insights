@@ -3,6 +3,7 @@
 #   --config=base.yaml --config=azure.yaml       (authenticated ingestion, Azure Monitor export)
 #   --config=base.yaml --config=forwarder.yaml   (participant machine: filter, then forward with a token)
 # Profiles add exporters, extensions, and listener settings only, so every deployment applies the same filters.
+# Overlays layer on a profile: windowgate.yaml (desktop forwarder only) passes only registered project windows.
 
 extensions:
   health_check:
@@ -20,6 +21,13 @@ processors:
     check_interval: 1s
     limit_percentage: 80
     spike_limit_percentage: 25
+
+  # A project from client resource attributes is never trusted. Only the window gate (windowgate.yaml) sets it,
+  # after this processor, from a window the companion registered on the same device.
+  resource/client-project:
+    attributes:
+      - key: copilot_insights.project.id
+        action: delete
 
   # Drops whole records that are outside the data contract. Errors drop the batch instead of passing it through.
   filter/allowlist:
@@ -44,7 +52,7 @@ processors:
     trace_statements:
       - context: resource
         statements: &resource_statements
-          - keep_keys(attributes, ["service.name", "service.version", "session.id", "copilot_insights.organization.id", "copilot_insights.cohort.id", "copilot_insights.config.version", "copilot_insights.rollout.ring"])
+          - keep_keys(attributes, ["service.name", "service.version", "session.id", "copilot_insights.organization.id", "copilot_insights.project.id", "copilot_insights.cohort.id", "copilot_insights.config.version", "copilot_insights.rollout.ring"])
           - &validate_values 'replace_all_patterns(attributes, "value", "(?s)^(?:[^A-Za-z0-9].*|.*[^A-Za-z0-9 _.:/+-].*|.*://.*|.{129,})$$", "redacted")'
       - context: scope
         statements: &scope_statements
@@ -94,10 +102,10 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]

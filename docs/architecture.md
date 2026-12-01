@@ -42,6 +42,8 @@ The current diagnostic forwarder:
 
 Loopback is not proof of process identity. Another process running as the same user can send telemetry through the forwarder, and it will carry the participant's token. The privacy pipeline still applies, so this can add bogus records but not extra fields. Treat pilot data accordingly.
 
+**Window-scoped collection.** Copilot's OpenTelemetry settings are application-wide, so every VS Code window exports to the same forwarder. In `projectWindows` mode the [companion-supervised](client-setup.md#companion-managed-collection) slim forwarder adds the `windowgate` processor ([collector/components/windowgate](../collector/components/windowgate), [overlay](../collector/config/windowgate.yaml)) before the allow-list: it passes records only from windows the companion registered with a project, from the registration's start onward, and drops everything else on the device. The companion registers windows over a loopback control API protected by a per-start random token; like the OTLP receiver, this keeps casual local callers out but does not prove process identity, so a same-user process could register a window. The gate decides which windows leave the device; it is not an authorization boundary for the project label it sets.
+
 ## Ingestion protocol
 
 Use OTLP (the OpenTelemetry protocol) over HTTP. Copilot sends JSON by default and the forwarder sends protobuf; the receiver accepts both. The reference collector serves the standard signal paths at its root, so clients are configured with the base URL only (illustratively `https://telemetry.example.org`):

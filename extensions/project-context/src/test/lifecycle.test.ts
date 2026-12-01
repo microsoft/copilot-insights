@@ -8,6 +8,8 @@ import { Lifecycle, WRITTEN_KEY, collectionSettings, desiredSettings, environmen
 import { ForwarderSupervisor, acquireLock, childEnvironment, downloadBase, ensureBinary, platformTarget, type ChildLike, type ForwarderConfig, type ForwarderDeps } from '../forwarder.ts';
 import { FORWARDER_BUILD } from '../forwarder-build.ts';
 import { upstreamDestination } from '../collection.ts';
+import { UNSPECIFIED } from '../context.ts';
+import { WindowRegistrar } from '../window.ts';
 import { activateWithApi } from '../extension.ts';
 
 const extensionRoot = join(__dirname, '..', '..');
@@ -189,6 +191,50 @@ test('the first window leads and starts one forwarder; others follow a healthy o
   assert.equal(await second.controlToken(), undefined);
   assert.equal((await second.tick(config())).role, 'leader');
   assert.equal(other.spawned.length, 1);
+});
+
+test('the leader restarts its forwarder when the configuration changes, such as the collection scope', async (t) => {
+  const storage = await temporaryDirectory(t);
+  const leader = deps(storage);
+  const supervisor = new ForwarderSupervisor(leader);
+  t.after(() => supervisor.stop());
+  await supervisor.tick(config());
+  await supervisor.tick(config());
+  assert.equal(leader.spawned.length, 1);
+  assert.deepEqual(await supervisor.tick(config({ overlays: ['windowgate.yaml'] })), { role: 'leader', pid: 2 });
+  assert.deepEqual(leader.spawned[1].args.map((arg) => arg.replace(/^--config=.*[\\/]/, '')), ['base.yaml', 'forwarder.yaml', 'windowgate.yaml']);
+});
+
+test('a project window registers from the window start if its marker existed, otherwise from when it was first seen', async () => {
+  const requests: { url: string; method: string; body?: any; token: string }[] = [];
+  let status = 204;
+  const fetcher = async (url: string, init: RequestInit) => {
+    requests.push({ url, method: init.method!, body: init.body ? JSON.parse(init.body as string) : undefined, token: (init.headers as Record<string, string>)['X-Copilot-Insights-Token'] });
+    return new Response(null, { status });
+  };
+  let now = 5_000;
+  const alpha = { project: 'contoso.alpha', optedIn: true, priority: 0 };
+  const registrar = new WindowRegistrar('window-1', 1_000, alpha, fetcher, () => now);
+  assert.equal(await registrar.sync(alpha, 'token'), 'registered');
+  assert.deepEqual(requests[0], { url: 'http://127.0.0.1:4320/v1/windows/window-1', method: 'PUT', token: 'token', body: { project: 'contoso.alpha', startTime: 1_000, ttlSeconds: 90 } });
+  now = 6_000;
+  await registrar.sync(alpha, 'token');
+  assert.equal(requests[1].body.startTime, 1_000, 'Renewals keep the start.');
+  now = 7_000;
+  await registrar.sync({ project: null, optedIn: true, priority: 0 }, 'token');
+  assert.deepEqual(requests[2].body, { project: UNSPECIFIED, startTime: 7_000, ttlSeconds: 90 }, 'A new project starts now.');
+  await registrar.sync({ project: null, optedIn: false, priority: 0 }, 'token');
+  assert.deepEqual([requests[3].method, requests.length], ['DELETE', 4]);
+  assert.equal(await registrar.clear('token'), 'unregistered');
+  assert.equal(requests.length, 4, 'An unregistered window sends nothing more.');
+  now = 8_000;
+  await registrar.sync(alpha, 'token');
+  assert.equal(requests[4].body.startTime, 8_000, 'Only the first registration may use the window start.');
+  status = 401;
+  assert.equal(await registrar.sync(alpha, 'token'), 'failed');
+  const late = new WindowRegistrar('window-2', 1_000, { project: null, optedIn: false, priority: 0 }, fetcher, () => now);
+  await late.sync(alpha, 'token');
+  assert.equal(requests.at(-1)!.body.startTime, 8_000, 'A marker created after the window opened starts when it is seen.');
 });
 
 test('a lock left by a process that is gone is stale', async (t) => {

@@ -23,7 +23,7 @@ $modules = @{
     'exporters/otlp_http' = 'exporter/otlphttpexporter'; 'exporters/otlphttp' = 'exporter/otlphttpexporter'
     'exporters/file' = 'exporter/fileexporter'; 'exporters/azure_monitor' = 'exporter/azuremonitorexporter'
     'extensions/health_check' = 'extension/healthcheckextension'; 'extensions/azure_auth' = 'extension/azureauthextension'
-    'extensions/oidc' = 'extension/oidcauthextension'; 'extensions/windowregistry' = 'components/windowregistry'
+    'extensions/oidc' = 'extension/oidcauthextension'
 }
 
 function Get-ComponentTypes([string] $path) {
@@ -65,6 +65,27 @@ Test-Case 'The builder manifest has no unused components' {
         $module = $match.Groups[1].Value
         if ($module -like '*/confmap/provider/*' -or $module -like 'github.com/microsoft/copilot-insights/*') { continue }
         Assert-That (@($used | Where-Object { $module.EndsWith($_) }).Count -ge 1) "$module is in builder-config.yaml but no profile uses it."
+    }
+}
+
+Test-Case 'The window gate overlay repeats the base processor lists with only the gate added' {
+    $read = {
+        param($file)
+        $lists = @{}
+        $signal = $null
+        foreach ($line in Get-Content -LiteralPath (Join-Path $root 'collector' 'config' $file)) {
+            if ($line -match '^    (traces|metrics|logs):') { $signal = $Matches[1] }
+            elseif ($signal -and $line -match '^      processors: \[(.+)\]') { $lists[$signal] = @($Matches[1] -split ',\s*') }
+        }
+        $lists
+    }
+    $base = & $read 'base.yaml'
+    $gate = & $read 'windowgate.yaml'
+    foreach ($signal in 'traces', 'metrics', 'logs') {
+        Assert-That ($base.ContainsKey($signal) -and $gate.ContainsKey($signal)) "Missing $signal processors."
+        $expected = [Collections.Generic.List[string]]::new([string[]]$base[$signal])
+        $expected.Insert($expected.IndexOf('resource/client-project') + 1, 'windowgate')
+        Assert-That (($gate[$signal] -join ',') -eq ($expected -join ',')) "windowgate.yaml $signal processors must be base.yaml's with windowgate after resource/client-project."
     }
 }
 

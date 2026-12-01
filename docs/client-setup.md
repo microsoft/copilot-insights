@@ -39,6 +39,7 @@ The [project companion](../extensions/project-context) can manage collection its
 |---|---|---|
 | `copilotInsights.collection.enabled` | `false` | Turn collection on |
 | `copilotInsights.collection.optOut` | `false` | Turn collection off on this machine; always wins over `enabled` |
+| `copilotInsights.collection.scope` | `"allWindows"` | `"projectWindows"` collects only from windows with a project marker ([below](#window-scoped-collection)) |
 | `copilotInsights.forwarder.port` | `4319` | Loopback port Copilot exports to |
 | `copilotInsights.forwarder.profile` | `"upstream"` | Destination profile; `upstream` forwards to a central collector |
 | `copilotInsights.forwarder.upstreamEndpoint` | `""` | HTTPS central collector endpoint (`upstream`) |
@@ -56,6 +57,17 @@ When collection is enabled, VS Code telemetry is on, and a destination is config
 - **Supervises one forwarder per machine.** The first window that finds no healthy forwarder on `127.0.0.1:13134` takes a lock in its global storage and starts the forwarder (`base.yaml` plus the profile) as a child process; other windows use it. When the leading window closes, another takes over within 30 seconds. A forwarder that is down never blocks the editor. The forwarder binary is downloaded on first use and verified against SHA-256 values compiled into the companion, never fetched from the server that serves the binary; a binary in `executablePath` is the administrator's responsibility and is not verified.
 
 Copilot reads its OpenTelemetry settings when it starts, so reload VS Code windows after the companion first turns collection on. `setup-client.ps1` refuses to install while `copilotInsights.collection.enabled` is on, and its `Status` reports the companion, so the two never manage the same settings.
+
+### Window-scoped collection
+
+Copilot exports every window on the machine to one endpoint. With `copilotInsights.collection.scope` set to `"projectWindows"` (default `"allWindows"`, today's behaviour), the companion starts the forwarder with the [`windowgate.yaml`](../collector/config/windowgate.yaml) overlay, and only work done in project windows leaves the device:
+
+- Each window whose first folder has a [project marker](projects.md#set-the-project-from-another-tool), including `unspecified`, registers `{ project, startTime }` with the gate on `127.0.0.1:4320` every 30 seconds and when the marker changes; clearing the marker or closing the window unregisters it. `startTime` is the window's start if the marker existed when it opened, otherwise the moment the companion first saw the marker.
+- Records from a registered window that start at or after `startTime` pass, and the gate sets `copilot_insights.project.id` (none for `unspecified`). Earlier records, records without a timestamp, and records from windows without a project are dropped.
+- Records from a window that has not registered yet are held for up to 30 seconds (8 MiB per signal), then released or dropped. Spans without a `session.id` take it from another span of the same trace that has one; metrics without one are dropped.
+- The gate counts held, released, and dropped records in the forwarder's internal metric `otelcol_windowgate_records` and in `GET /v1/status`.
+
+Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contrib` and `setup-client.ps1` do not include the gate. Cumulative metrics registered under a project still include counts from before its start; see [what the portal counts](projects.md#what-the-portal-counts).
 
 ## Local development and administrator diagnostics
 

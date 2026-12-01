@@ -94,6 +94,10 @@ jobs:
           go-version-file: collector/components/go.mod
           cache: false
 
+      - name: Test the forwarder's own components
+        working-directory: collector/components
+        run: go test -race -count=1 ./...
+
       - name: Build otelcol-ci for linux-x64
         shell: pwsh
         run: ./scripts/build-forwarder.ps1 -Target linux-x64
@@ -107,11 +111,34 @@ jobs:
           APPLICATIONINSIGHTS_CONNECTION_STRING: InstrumentationKey=00000000-0000-0000-0000-000000000003;IngestionEndpoint=https://example.invalid/
           CI_UPSTREAM_ENDPOINT: https://collector.example.invalid
           CI_UPSTREAM_SCOPE: api://00000000-0000-0000-0000-000000000001/Telemetry.Write
+          CI_CONTROL_TOKEN: validation-token-0123456789abcdef0123
         run: |
-          for profile in local azure forwarder; do
-            collector/_build/linux-x64/otelcol-ci validate \
-              --config=collector/config/base.yaml "--config=collector/config/${profile}.yaml"
+          for profiles in local azure forwarder forwarder,windowgate; do
+            args=(--config=collector/config/base.yaml)
+            for profile in ${profiles//,/ }; do args+=("--config=collector/config/${profile}.yaml"); done
+            collector/_build/linux-x64/otelcol-ci validate "${args[@]}"
           done
+
+      - name: Verify window-scoped collection with the slim build
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/windowgate"
+          $token = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $env:CI_ORGANIZATION_ID = 'local-vscode'
+          $env:CI_OTLP_HTTP_ENDPOINT = '127.0.0.1:4318'; $env:CI_HEALTH_ENDPOINT = '127.0.0.1:13133'
+          $env:CI_LOCAL_OUTPUT_PATH = "$out/telemetry.jsonl"; $env:CI_LOCAL_METRICS_OUTPUT_PATH = "$out/metrics.jsonl"
+          $env:CI_DASHBOARD_OTLP_ENDPOINT = '127.0.0.1:1'; $env:CI_CONTROL_TOKEN = $token; $env:CI_WINDOWGATE_HOLD = '2s'
+          $collector = Start-Process -FilePath collector/_build/linux-x64/otelcol-ci -PassThru -RedirectStandardError "$out/collector.log" -ArgumentList @(
+            '--config=collector/config/base.yaml', '--config=collector/config/local.yaml', '--config=collector/config/windowgate.yaml')
+          $common = @{ Endpoint = 'http://127.0.0.1:4318'; HealthEndpoint = 'http://127.0.0.1:13133/'; OutputPath = "$out/telemetry.jsonl"; MetricsPath = "$out/metrics.jsonl"
+            ControlEndpoint = 'http://127.0.0.1:4320'; ControlToken = $token; TimeoutSeconds = 60 }
+          try {
+            ./scripts/verify.ps1 @common -HoldSeconds 2
+            ./scripts/replay-fixtures.ps1 -Expectation windowgate @common
+          } catch {
+            Get-Content "$out/collector.log" -Tail 50
+            throw
+          } finally { Stop-Process -Id $collector.Id }
 
   typescript:
     name: TypeScript checks
