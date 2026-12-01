@@ -13,8 +13,17 @@ try {
         if (-not (Test-Path -LiteralPath $output)) { throw 'azuredeploy.json is missing. Run scripts/export-azure-template.ps1.' }
         $expected = Get-Content -Raw -LiteralPath $temporary | ConvertFrom-Json -AsHashtable
         $actual = Get-Content -Raw -LiteralPath $output | ConvertFrom-Json -AsHashtable
-        $expected.metadata.Remove('_generator')
-        $actual.metadata.Remove('_generator')
+        # Generator metadata (Bicep version, template hash) appears in nested module templates too and changes with
+        # every Bicep release; compare only the template content.
+        $removeGenerator = {
+            param($node)
+            if ($node -is [Collections.IDictionary]) {
+                if ($node['metadata'] -is [Collections.IDictionary]) { $node['metadata'].Remove('_generator') }
+                foreach ($value in @($node.Values)) { & $removeGenerator $value }
+            } elseif ($node -is [Collections.IList]) { foreach ($item in $node) { & $removeGenerator $item } }
+        }
+        & $removeGenerator $expected
+        & $removeGenerator $actual
         if (($expected | ConvertTo-Json -Depth 100 -Compress) -cne ($actual | ConvertTo-Json -Depth 100 -Compress)) {
             throw 'azuredeploy.json is stale. Run scripts/export-azure-template.ps1 and include the generated template.'
         }
