@@ -39,6 +39,8 @@ export interface CollectionHooks {
   destination(configuration: Reader): Promise<Destination | undefined>;
   /** Extra overlays and environment for the forwarder (window gate, agent-name key). */
   extend?(configuration: Reader, config: ForwarderConfig): Promise<ForwarderConfig> | ForwarderConfig;
+  /** Confirms a running forwarder's window gate through its control API; required to follow a gated forwarder. */
+  verifyGate?(token: string | undefined): Promise<boolean>;
   /** Called after every evaluation; the refresh waits for it. */
   changed?(snapshot: CollectionSnapshot): Promise<unknown> | unknown;
 }
@@ -46,7 +48,6 @@ export interface CollectionHooks {
 export class Collection {
   private queue: Promise<unknown> = Promise.resolve();
   private snapshot: CollectionSnapshot | undefined;
-  private promptedReload = false;
   private disposed = false;
   readonly supervisor: ForwarderSupervisor;
   readonly lifecycle: Lifecycle;
@@ -76,11 +77,10 @@ export class Collection {
     const configuration = vscode.workspace.getConfiguration('copilotInsights');
     const settings = collectionSettings(configuration);
     const destination = settings.enabled && !settings.optOut && !settings.policyOff ? await this.hooks.destination(configuration) : undefined;
-    const lifecycle = await evaluate(this.lifecycle, () => vscode.workspace.getConfiguration(OTEL_SECTION), {
-      settings, telemetryEnabled: vscode.env.isTelemetryEnabled !== false, destinationConfigured: !!destination, environment: this.environment,
-    });
     let forwarder: ForwarderRole | undefined;
-    if (lifecycle.state === 'applied' && destination) {
+    // The forwarder is started (or found) and, when gated, confirmed before any Copilot setting is written.
+    const ready = async (): Promise<CollectionState | undefined> => {
+      if (!destination) return undefined;
       let config: ForwarderConfig = {
         port: settings.port, profileFile: destination.profileFile, overlays: [...(destination.overlays ?? [])], environment: { ...destination.environment },
         downloadBaseUrl: machineSetting<string>(configuration, 'forwarder.downloadBaseUrl').value,
@@ -90,20 +90,29 @@ export class Collection {
       const key = agentNameKey(configuration);
       if (key) config = { ...config, environment: { ...config.environment, CI_AGENT_NAME_KEY: key } };
       forwarder = await this.supervisor.tick(config);
-      if (lifecycle.wrote.length && !this.promptedReload) {
-        this.promptedReload = true;
-        void vscode.window.showInformationMessage('Copilot Insights turned on Copilot\'s OpenTelemetry export. Reload VS Code windows for Copilot to start exporting.', 'Reload Window')
+      // A follower cannot know how another process started the forwarder; a gated configuration must prove its gate.
+      if (forwarder.role === 'follower' && config.overlays.includes('windowgate.yaml') && !await this.hooks.verifyGate?.(await this.supervisor.controlToken())) {
+        return { state: 'conflict', reason: 'forwarder-ungated' };
+      }
+      return undefined;
+    };
+    const lifecycle = await evaluate(this.lifecycle, () => vscode.workspace.getConfiguration(OTEL_SECTION), {
+      settings, telemetryEnabled: vscode.env.isTelemetryEnabled !== false, destinationConfigured: !!destination, environment: this.environment, ready,
+    });
+    if (lifecycle.state === 'applied') {
+      if (lifecycle.wrote.length) {
+        void vscode.window.showInformationMessage('Copilot Insights changed Copilot\'s OpenTelemetry export settings. Reload VS Code windows for Copilot to use them.', 'Reload Window')
           .then((choice) => choice === 'Reload Window' ? vscode.commands.executeCommand('workbench.action.reloadWindow') : undefined);
       }
     } else {
       // An environment conflict in this window stops only this window; settings other windows use stay as they are.
       await this.supervisor.stop();
+      if (lifecycle.state !== 'conflict' || lifecycle.reason !== 'forwarder-ungated') forwarder = undefined;
     }
     this.snapshot = { settings, lifecycle, forwarder, ...(destination?.host ? { destinationHost: destination.host } : {}), checkedAt: Date.now() };
     await this.hooks.changed?.(this.snapshot);
     return this.snapshot;
   }
-
   async dispose() {
     this.disposed = true;
     await this.queue.catch(() => {});

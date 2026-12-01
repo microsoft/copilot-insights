@@ -2,7 +2,7 @@ import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextM
   type Connection, type Fetcher, type Registration } from './context.ts';
 import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
 import { machineSetting } from './lifecycle.ts';
-import { WindowRegistrar, type WindowRegistration } from './window.ts';
+import { WindowRegistrar, gateAvailable, type WindowRegistration } from './window.ts';
 import { StatusTracker, probe, sendHeartbeat, type Status } from './status.ts';
 import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
 import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
@@ -190,6 +190,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       destination: async (configuration) => machineSetting<string>(configuration, 'forwarder.profile').value === 'directAzure'
         ? directAzureDestination(configuration, context.secrets) : upstreamDestination(configuration),
       extend: (_configuration, config) => ({ ...config, overlays: [...config.overlays, ...(scopeOf() === 'projectWindows' ? ['windowgate.yaml'] : []), 'telemetry.yaml'] }),
+      verifyGate: (token) => gateAvailable(fetcher, token),
       changed: afterEvaluation,
     };
     collection = new Collection(vscode, context.globalState, {

@@ -45,6 +45,32 @@ test('collection fills only unset Copilot settings at user scope and remembers e
   assert.deepEqual(Object.fromEntries(store.values), { captureContent: false }, 'The user\'s own value stays.');
 });
 
+test('a changed forwarder port moves the endpoint the companion wrote, but never a user\'s endpoint', async () => {
+  const store = settingsStore();
+  const state = memento();
+  const lifecycle = new Lifecycle(store.configuration, state, 1 as any);
+  await evaluate(lifecycle, store.configuration, input());
+  const moved = await evaluate(lifecycle, store.configuration, input({ port: 5000 }));
+  assert.deepEqual(moved, { state: 'applied', wrote: ['otlpEndpoint'], captureOn: false });
+  assert.equal(store.values.get('otlpEndpoint'), 'http://127.0.0.1:5000');
+  assert.equal((state.data.get(WRITTEN_KEY) as any).otlpEndpoint.value, 'http://127.0.0.1:5000', 'The new value is recorded, so it can be undone.');
+  store.values.set('otlpEndpoint', 'http://127.0.0.1:6000');
+  assert.deepEqual(await evaluate(lifecycle, store.configuration, input({ port: 5000 })), { state: 'conflict', reason: 'endpoint' }, 'A value the user changed is theirs.');
+  assert.equal(store.values.get('otlpEndpoint'), 'http://127.0.0.1:6000');
+});
+
+test('a ready check that fails writes nothing new and undoes earlier writes', async () => {
+  const store = settingsStore();
+  const lifecycle = new Lifecycle(store.configuration, memento(), 1 as any);
+  await evaluate(lifecycle, store.configuration, input());
+  const stopped = await evaluate(lifecycle, store.configuration, input({}, { ready: async () => ({ state: 'conflict', reason: 'forwarder-ungated' }) }));
+  assert.deepEqual(stopped, { state: 'conflict', reason: 'forwarder-ungated' });
+  assert.equal(store.values.size, 0);
+  const fresh = settingsStore();
+  await evaluate(new Lifecycle(fresh.configuration, memento(), 1 as any), fresh.configuration, input({}, { ready: async () => ({ state: 'conflict', reason: 'forwarder-ungated' }) }));
+  assert.equal(fresh.writes.length, 0);
+});
+
 test('content and identity capture a user turned on are left alone and reported', async () => {
   const store = settingsStore({ captureContent: true });
   const result = await evaluate(new Lifecycle(store.configuration, memento(), 1 as any), store.configuration, input());
@@ -243,6 +269,58 @@ test('a project window registers from the window start if its marker existed, ot
   const late = new WindowRegistrar('window-2', 1_000, { project: null, optedIn: false, priority: 0 }, fetcher, () => now);
   await late.sync(alpha, 'token');
   assert.equal(requests.at(-1)!.body.startTime, 8_000, 'A marker created after the window opened starts when it is seen.');
+});
+
+test('in projectWindows mode, a forwarder another process started must prove its window gate before anything is written', async (t) => {
+  const storage = await mkdtemp(join(tmpdir(), 'copilot-insights-ungated-'));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const subscriptions: { dispose(): void }[] = [];
+  t.after(() => subscriptions.forEach((entry) => entry.dispose()));
+  const user: Record<string, unknown> = {
+    'collection.enabled': true, 'collection.scope': 'projectWindows', 'forwarder.executablePath': '/opt/forwarder/otelcol-ci',
+    'forwarder.upstreamEndpoint': 'https://collector.example.invalid', 'forwarder.upstreamScope': 'api://00000000-0000-0000-0000-000000000001/Telemetry.Write',
+  };
+  const defaults: Record<string, unknown> = { endpoint: 'http://127.0.0.1:3000', authentication: 'local', 'collection.optOut': false, 'forwarder.port': 4319 };
+  const otel = new Map<string, unknown>();
+  const data = new Map<string, unknown>();
+  const disposable = () => ({ dispose() {} });
+  const api: any = {
+    env: { sessionId: 'native-window', isTelemetryEnabled: true, onDidChangeTelemetryEnabled: disposable },
+    ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Left: 1 },
+    Uri: { joinPath: (base: string, ...parts: string[]) => [base, ...parts].join('/') },
+    window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), showInformationMessage: async () => undefined, showWarningMessage: async () => undefined },
+    commands: { registerCommand: disposable, executeCommand: async () => {} },
+    workspace: {
+      workspaceFolders: undefined, onDidChangeConfiguration: disposable, onDidChangeWorkspaceFolders: disposable,
+      getConfiguration: (section: string) => section === 'copilotInsights'
+        ? { inspect: (key: string) => ({ defaultValue: defaults[key] ?? '', globalValue: user[key] }), get: (key: string) => user[key] ?? defaults[key] ?? '', update: async () => {} }
+        : { inspect: (key: string) => ({ globalValue: otel.get(key) }), get: (key: string) => otel.get(key), update: async (key: string, value: unknown) => { if (value === undefined) otel.delete(key); else otel.set(key, value); } },
+      fs: { stat: async () => { throw new Error('Missing'); }, readFile: async () => { throw new Error('Missing'); } },
+    },
+  };
+  let gate = false;
+  const spawned: string[][] = [];
+  // Something already answers on the forwarder's health port: for example a forwarder started without the gate.
+  const extension = await activateWithApi(api, {
+    subscriptions, extensionPath: extensionRoot, globalStorageUri: { fsPath: storage } as any,
+    globalState: { get: (key: string) => data.get(key) as any, update: async (key: string, value: unknown) => { data.set(key, value); } } as any,
+  }, async (url) => {
+    if (url.endsWith(':13134/')) return new Response('ok');
+    if (url.endsWith(':4320/v1/status')) return gate ? Response.json({ windows: 0 }) : new Response('', { status: 404 });
+    if (url.includes('/api/context/windows')) return Response.json({ sessionId: 'native-window', status: 'unattributed' });
+    return new Response('', { status: 200 });
+  }, { spawn: (_command, args) => { spawned.push(args); return { pid: 7, kill: () => true, once: () => undefined }; }, platform: 'linux', arch: 'x64' });
+  assert.deepEqual([extension.api.getStatus().state, extension.api.getStatus().reason], ['conflict', 'forwarder-ungated']);
+  assert.equal(otel.size, 0, 'No Copilot setting points at a forwarder that cannot filter windows.');
+  assert.equal(spawned.length, 0);
+  await writeFile(join(storage, 'control-token'), 'a'.repeat(64));
+  gate = true;
+  await extension.collection!.refresh();
+  assert.equal(extension.api.getStatus().state, 'active');
+  assert.equal(otel.get('otlpEndpoint'), 'http://127.0.0.1:4319');
+  gate = false;
+  await extension.collection!.refresh();
+  assert.deepEqual([extension.api.getStatus().reason, otel.size], ['forwarder-ungated', 0], 'Losing the gate undoes what the companion wrote.');
 });
 
 test('a lock left by a process that is gone is stale', async (t) => {

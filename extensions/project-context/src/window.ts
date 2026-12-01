@@ -4,6 +4,16 @@ import { UNSPECIFIED, type Fetcher, type Marker } from './context.ts';
 
 export const REGISTRATION_TTL_SECONDS = 90;
 
+/** Whether the running forwarder has a window gate that accepts this token. */
+export async function gateAvailable(fetcher: Fetcher, token: string | undefined): Promise<boolean> {
+  if (!token) return false;
+  try {
+    const response = await fetcher(`http://127.0.0.1:${CONTROL_PORT}/v1/status`, {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(3000), headers: { 'X-Copilot-Insights-Token': token } });
+    return response.ok;
+  } catch { return false; }
+}
+
 export type WindowRegistration = 'registered' | 'unregistered' | 'failed';
 
 async function control(fetcher: Fetcher, token: string, method: 'PUT' | 'DELETE', sessionId: string, body?: unknown): Promise<boolean> {

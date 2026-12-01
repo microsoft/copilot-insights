@@ -6,7 +6,7 @@ export const OTEL_SECTION = 'github.copilot.chat.otel';
 export const WRITTEN_KEY = 'copilotInsights.lifecycle.written';
 export const NULL_DEVICES = new Set(['/dev/null', 'NUL', '\\\\.\\NUL', '\\\\.\\nul', 'nul']);
 
-export type ConflictReason = 'endpoint' | 'exporter' | 'protocol' | 'explicit-off' | 'environment';
+export type ConflictReason = 'endpoint' | 'exporter' | 'protocol' | 'explicit-off' | 'environment' | 'forwarder-ungated';
 export type CollectionState =
   | { state: 'disabled'; reason?: 'setting' | 'telemetry-off' | 'no-destination' }
   | { state: 'opted-out' }
@@ -119,8 +119,10 @@ export class Lifecycle {
     let captureOn = false;
     for (const [key, value] of Object.entries(desiredSettings(port))) {
       const current = configuration.inspect(key)?.globalValue;
-      if (key in written && !same(current, written[key].value)) delete written[key];
-      if (current === undefined) {
+      const ours = key in written && same(current, written[key].value);
+      if (key in written && !ours) delete written[key];
+      // Unset keys are filled; a key that still holds what the companion wrote follows a changed value (such as the port).
+      if (current === undefined || (ours && !same(current, value))) {
         await configuration.update(key, value, this.target);
         written[key] = { value, at: this.now() };
         wrote.push(key);
@@ -154,6 +156,11 @@ export interface EvaluateInput {
   telemetryEnabled: boolean;
   destinationConfigured: boolean;
   environment: Record<string, string | undefined>;
+  /**
+   * Called when collection could be applied, before any setting is written. Returning a state stops here (for
+   * example when the forwarder cannot be confirmed); the companion's earlier writes are then undone.
+   */
+  ready?(): Promise<CollectionState | undefined>;
 }
 
 /**
@@ -172,5 +179,7 @@ export async function evaluate(lifecycle: Lifecycle, configuration: () => OtelCo
   if (conflict) return { state: 'conflict', reason: conflict };
   const configuredEndpoint = configuration().inspect('otlpEndpoint')?.globalValue ?? desiredSettings(settings.port).otlpEndpoint;
   if (environmentConflicts(input.environment, configuredEndpoint).length) return { state: 'conflict', reason: 'environment' };
+  const stop = await input.ready?.();
+  if (stop) { await lifecycle.undo(); return stop; }
   return lifecycle.apply(settings.port);
 }

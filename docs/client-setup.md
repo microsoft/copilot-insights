@@ -64,7 +64,7 @@ When collection is enabled, VS Code telemetry is on, and a destination is config
 
 - **Fills only unset settings.** It writes `github.copilot.chat.otel.enabled`, `exporterType = "otlp-http"`, `otlpEndpoint = http://127.0.0.1:<port>`, and `captureContent`/`captureIdentity = false` at user scope only when each is unset, and records each value it wrote. If you turned content or identity capture on, it leaves that and reports it; the allow-list still strips those fields.
 - **Never overwrites your setup.** Another endpoint, a non-OTLP exporter, `otlp-grpc`, an explicit `enabled: false`, or `COPILOT_OTEL_*`/`OTEL_EXPORTER_OTLP_*` variables in the window's environment are a conflict: it writes nothing. The variables Copilot Chat itself sets in the extension host it shares with other extensions (its endpoint, and the file exporter pointed at the null device) are not a conflict. An environment conflict stops only that window, never the user settings other windows use.
-- **Undoes only what it wrote.** Disabling, opting out, a policy turning collection off, or turning VS Code telemetry off removes a key only if it still holds the value the companion wrote; a value you changed is yours.
+- **Undoes only what it wrote.** Disabling, opting out, a policy turning collection off, or turning VS Code telemetry off removes a key only if it still holds the value the companion wrote; a value you changed is yours. A value it wrote follows a changed setting, such as a new forwarder port, and it asks you to reload.
 - **Supervises one forwarder per machine.** The first window that finds no healthy forwarder on `127.0.0.1:13134` takes a lock in its global storage and starts the forwarder (`base.yaml` plus the profile) as a child process; other windows use it. When the leading window closes, another takes over within 30 seconds. A forwarder that is down never blocks the editor. The forwarder binary is downloaded on first use and verified against SHA-256 values compiled into the companion, never fetched from the server that serves the binary; a binary in `executablePath` is the administrator's responsibility and is not verified.
 
 Copilot reads its OpenTelemetry settings when it starts, so reload VS Code windows after the companion first turns collection on. `setup-client.ps1` refuses to install while `copilotInsights.collection.enabled` is on, and its `Status` reports the companion, so the two never manage the same settings.
@@ -78,7 +78,7 @@ Copilot exports every window on the machine to one endpoint. With `copilotInsigh
 - Records from a window that has not registered yet are held for up to 30 seconds (8 MiB per signal), then released or dropped. Spans without a `session.id` take it from another span of the same trace that has one; metrics without one are dropped.
 - The gate counts held, released, and dropped records in the forwarder's internal metric `otelcol_windowgate_records` and in `GET /v1/status`.
 
-Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contrib` and `setup-client.ps1` do not include the gate. Cumulative metrics registered under a project still include counts from before its start; see [what the portal counts](projects.md#what-the-portal-counts).
+Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contrib` and `setup-client.ps1` do not include the gate. A window that finds a forwarder another process started (for example one from `setup-client.ps1`, or one left running by a crashed window) uses it only after the gate answers on its control API with the leader's token; otherwise it writes no Copilot setting, removes the ones it wrote, and reports `conflict` (`forwarder-ungated`), so a forwarder without the gate never receives every window's activity on the companion's behalf. Cumulative metrics registered under a project still include counts from before its start; see [what the portal counts](projects.md#what-the-portal-counts).
 
 ### Status and API
 
@@ -89,7 +89,7 @@ Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contr
 | `policy-off` | A policy or managed value sets `collection.enabled = false` or `optOut = true` |
 | `opted-out` | `optOut` is true |
 | `disabled` | `enabled` is false (`reason` `setting`), VS Code telemetry is off (`telemetry-off`), or no destination is configured (`no-destination`) |
-| `conflict` | A setup the companion must not overwrite (`reason` `endpoint`, `exporter`, `protocol`, `explicit-off`, `environment`) |
+| `conflict` | A setup the companion must not overwrite (`reason` `endpoint`, `exporter`, `protocol`, `explicit-off`, `environment`), or, in `projectWindows` mode, a running forwarder whose window gate cannot be confirmed (`forwarder-ungated`) |
 | `unsupported-harness` | The Copilot build exports in a way the companion does not manage |
 | `forwarder-down` | No healthy forwarder for more than 60 seconds |
 | `export-failing` | The forwarder's export failures grew over the last 5 minutes while nothing was sent |
