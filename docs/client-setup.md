@@ -31,6 +31,32 @@ The [portal](analytics.md) composes span-based aggregates and human-review signa
 
 The [project companion](projects.md) sets the window's project from the status bar, stores it in `.copilot-insights/project.json`, and registers the native window ID. Select the project before Copilot work; the first selection applies immediately and prompts for a reload, and later changes require a reload. All chats in a window inherit its project. Missing configuration stays unattributed. In production, Intune installs/configures the companion and administrators assign `Insights.Publisher`; users need no admin analytics role merely to contribute context.
 
+## Companion-managed collection
+
+The [project companion](../extensions/project-context) can manage collection itself, for people who install only an extension and organizations without device management. It does what `setup-client.ps1` does, without a script, and is **off by default**: with no new settings it writes no Copilot setting and starts no forwarder.
+
+| Setting (machine scope) | Default | Purpose |
+|---|---|---|
+| `copilotInsights.collection.enabled` | `false` | Turn collection on |
+| `copilotInsights.collection.optOut` | `false` | Turn collection off on this machine; always wins over `enabled` |
+| `copilotInsights.forwarder.port` | `4319` | Loopback port Copilot exports to |
+| `copilotInsights.forwarder.profile` | `"upstream"` | Destination profile; `upstream` forwards to a central collector |
+| `copilotInsights.forwarder.upstreamEndpoint` | `""` | HTTPS central collector endpoint (`upstream`) |
+| `copilotInsights.forwarder.upstreamScope` | `""` | Entra token scope for that collector, as for `setup-client.ps1 -Scope` |
+| `copilotInsights.forwarder.downloadBaseUrl` | the project's GitHub releases | Mirror for the forwarder binary (HTTPS, or HTTP on loopback) |
+| `copilotInsights.forwarder.executablePath` | `""` | A forwarder binary an administrator deployed; nothing is downloaded |
+
+Machine settings are read from user scope only, so a workspace cannot change them. A policy or managed value for `enabled` or `optOut` is recognised and reported.
+
+When collection is enabled, VS Code telemetry is on, and a destination is configured, the companion:
+
+- **Fills only unset settings.** It writes `github.copilot.chat.otel.enabled`, `exporterType = "otlp-http"`, `otlpEndpoint = http://127.0.0.1:<port>`, and `captureContent`/`captureIdentity = false` at user scope only when each is unset, and records each value it wrote. If you turned content or identity capture on, it leaves that and reports it; the allow-list still strips those fields.
+- **Never overwrites your setup.** Another endpoint, a non-OTLP exporter, `otlp-grpc`, an explicit `enabled: false`, or `COPILOT_OTEL_*`/`OTEL_EXPORTER_OTLP_*` variables in the window's environment are a conflict: it writes nothing. The variables Copilot Chat itself sets in the extension host it shares with other extensions (its endpoint, and the file exporter pointed at the null device) are not a conflict. An environment conflict stops only that window, never the user settings other windows use.
+- **Undoes only what it wrote.** Disabling, opting out, a policy turning collection off, or turning VS Code telemetry off removes a key only if it still holds the value the companion wrote; a value you changed is yours.
+- **Supervises one forwarder per machine.** The first window that finds no healthy forwarder on `127.0.0.1:13134` takes a lock in its global storage and starts the forwarder (`base.yaml` plus the profile) as a child process; other windows use it. When the leading window closes, another takes over within 30 seconds. A forwarder that is down never blocks the editor. The forwarder binary is downloaded on first use and verified against SHA-256 values compiled into the companion, never fetched from the server that serves the binary; a binary in `executablePath` is the administrator's responsibility and is not verified.
+
+Copilot reads its OpenTelemetry settings when it starts, so reload VS Code windows after the companion first turns collection on. `setup-client.ps1` refuses to install while `copilotInsights.collection.enabled` is on, and its `Status` reports the companion, so the two never manage the same settings.
+
 ## Local development and administrator diagnostics
 
 Manual scripts are for **opt-in local tests or controlled administrator diagnostics only**, not employee onboarding. Run them from the repository using PowerShell 7.2+.

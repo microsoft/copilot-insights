@@ -1,10 +1,20 @@
 import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextMarkerDocument, projectFromDocument, connectionSettings, publishWindow, identifier,
   type Connection, type Fetcher, type Registration } from './context.ts';
+import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks } from './collection.ts';
+import type { ForwarderDeps } from './forwarder.ts';
 
 type VSCode = typeof import('vscode');
-type ExtensionContext = Pick<import('vscode').ExtensionContext, 'subscriptions'>;
+type ExtensionContext = Pick<import('vscode').ExtensionContext, 'subscriptions'>
+  & Partial<Pick<import('vscode').ExtensionContext, 'globalState' | 'globalStorageUri' | 'extensionPath' | 'secrets'>>;
+export type HostDeps = Partial<Pick<ForwarderDeps, 'spawn' | 'platform' | 'arch' | 'pid' | 'isAlive' | 'parentEnvironment'>>;
 
-export async function activateWithApi(vscode: VSCode, context: ExtensionContext, fetcher: Fetcher = fetch) {
+const CONNECTION_KEYS = ['endpoint', 'authentication', 'tenantId', 'clientId', 'apiAudience'].map((key) => `copilotInsights.${key}`);
+
+function processAlive(pid: number) {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+export async function activateWithApi(vscode: VSCode, context: ExtensionContext, fetcher: Fetcher = fetch, host: HostDeps = {}) {
   const folder = vscode.workspace.workspaceFolders?.[0];
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
   status.name = 'Copilot Insights project';
@@ -128,7 +138,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     vscode.commands.registerCommand('copilotInsights.publishContext', () => configurationChanged ? invalidateWindow('pending change', true) : register(true)),
     vscode.commands.registerCommand('copilotInsights.reloadForProject', () => vscode.commands.executeCommand('workbench.action.reloadWindow')),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('copilotInsights')) return invalidateWindow('settings');
+      if (CONNECTION_KEYS.some((key) => event.affectsConfiguration(key))) return invalidateWindow('settings');
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => invalidateWindow('workspace')),
   );
@@ -140,7 +150,27 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
   timer.unref?.();
   context.subscriptions.push({ dispose() { disposed = true; clearInterval(timer); } });
   await register();
-  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()) };
+
+  let collection: Collection | undefined;
+  if (context.globalState && context.globalStorageUri) {
+    const hooks: CollectionHooks = { destination: async (configuration) => upstreamDestination(configuration) };
+    collection = new Collection(vscode, context.globalState, {
+      storagePath: context.globalStorageUri.fsPath, extensionPath: context.extensionPath ?? '', fetch: fetcher,
+      spawn: host.spawn ?? ((command, args, options) => require('node:child_process').spawn(command, args, options)),
+      platform: host.platform ?? process.platform, arch: host.arch ?? process.arch, pid: host.pid ?? process.pid,
+      isAlive: host.isAlive ?? processAlive, parentEnvironment: host.parentEnvironment ?? process.env,
+    }, hooks);
+    const active = collection;
+    const collectionTimer = setInterval(() => { void active.refresh(); }, 30_000);
+    collectionTimer.unref?.();
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((event) => { if (COLLECTION_SECTIONS.some((section) => event.affectsConfiguration(section))) void active.refresh(); }),
+      vscode.env.onDidChangeTelemetryEnabled(() => { void active.refresh(); }),
+      { dispose() { clearInterval(collectionTimer); void active.dispose(); } },
+    );
+    await active.refresh();
+  }
+  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection };
 }
 
 export async function activate(context: ExtensionContext) { return activateWithApi(require('vscode'), context); }

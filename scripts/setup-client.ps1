@@ -157,7 +157,14 @@ function Add-SettingsBlock($settings, [Collections.Specialized.OrderedDictionary
     $text.Insert($at, $block)
 }
 
+function Test-CompanionManaged($settings) {
+    $settings.Parsed['copilotInsights.collection.enabled'] -eq $true -and $settings.Parsed['copilotInsights.collection.optOut'] -ne $true
+}
+
 function Assert-SettingsAllowInstall($settings, [bool] $allowExisting = $false) {
+    if (Test-CompanionManaged $settings) {
+        throw 'The Copilot Insights companion extension manages collection on this machine (copilotInsights.collection.enabled). Turn that setting off in VS Code first so the two never manage the same settings. Nothing was changed.'
+    }
     $conflicts = @($settings.Parsed.Keys | Where-Object { $_ -like 'github.copilot.chat.otel.*' })
     if ($conflicts -and -not $allowExisting) {
         throw "Your VS Code settings already configure Copilot OpenTelemetry ($($conflicts -join ', ')). Keep your own configuration, or use Install -Local -Temporary for a reversible local test."
@@ -492,6 +499,10 @@ function Invoke-Status {
     } else {
         Write-Line "VS Code settings:    no Copilot Insights block in $SettingsPath"
         if ($state) { $problems.Add('The settings block is missing. Run Install again.') }
+    }
+    if (Test-CompanionManaged $settings) {
+        Write-Line 'Companion:           manages collection (copilotInsights.collection.enabled); check its status in VS Code'
+        if ($state) { $problems.Add('Both this script and the companion extension manage collection. Uninstall with this script, or turn off copilotInsights.collection.enabled.') }
     }
     $telemetryOff = $settings.Parsed['telemetry.telemetryLevel'] -eq 'off' -or $settings.Parsed['telemetry.enableTelemetry'] -eq $false -or (Get-PolicyTelemetryOff)
     Write-Line ('VS Code telemetry:   ' + $(if ($telemetryOff) { 'off (Copilot does not export while it is off)' } else { 'on' }))

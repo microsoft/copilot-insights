@@ -1,0 +1,176 @@
+// Collection lifecycle: turns Copilot's OpenTelemetry export on and off safely, like scripts/setup-client.ps1.
+// Fills only unset keys at user scope, remembers exactly what it wrote, and never overwrites a user's own setup.
+import type { ConfigurationTarget, WorkspaceConfiguration } from 'vscode';
+
+export const OTEL_SECTION = 'github.copilot.chat.otel';
+export const WRITTEN_KEY = 'copilotInsights.lifecycle.written';
+export const NULL_DEVICES = new Set(['/dev/null', 'NUL', '\\\\.\\NUL', '\\\\.\\nul', 'nul']);
+
+export type ConflictReason = 'endpoint' | 'exporter' | 'protocol' | 'explicit-off' | 'environment';
+export type CollectionState =
+  | { state: 'disabled'; reason?: 'setting' | 'telemetry-off' | 'no-destination' }
+  | { state: 'opted-out' }
+  | { state: 'policy-off' }
+  | { state: 'conflict'; reason: ConflictReason }
+  | { state: 'applied'; wrote: string[]; captureOn: boolean };
+
+export interface Written { value: unknown; at: number }
+export interface Memento { get<T>(key: string): T | undefined; update(key: string, value: unknown): Thenable<void> }
+export type OtelConfiguration = Pick<WorkspaceConfiguration, 'inspect' | 'update'>;
+
+export interface CollectionSettings {
+  enabled: boolean;
+  optOut: boolean;
+  /** A policy or managed value turns collection off; the API cannot change it. */
+  policyOff: boolean;
+  /** A policy or managed value is present for enabled or optOut. */
+  policyPresent: boolean;
+  port: number;
+}
+
+type Reader = Pick<WorkspaceConfiguration, 'inspect' | 'get'>;
+
+/** Reads a machine setting from user scope only; a differing effective value means a policy or managed value. */
+export function machineSetting<T>(configuration: Reader, key: string): { value: T; policy: boolean } {
+  const inspected = configuration.inspect<T>(key);
+  const user = (inspected?.globalValue ?? inspected?.defaultValue) as T;
+  const effective = configuration.get<T>(key);
+  const policy = effective !== undefined && JSON.stringify(effective) !== JSON.stringify(user);
+  return { value: policy ? effective as T : user, policy };
+}
+
+export function collectionSettings(configuration: Reader): CollectionSettings {
+  const enabled = machineSetting<boolean>(configuration, 'collection.enabled');
+  const optOut = machineSetting<boolean>(configuration, 'collection.optOut');
+  const port = machineSetting<number>(configuration, 'forwarder.port').value;
+  return {
+    enabled: enabled.value === true, optOut: optOut.value === true,
+    policyOff: (enabled.policy && enabled.value !== true) || (optOut.policy && optOut.value === true),
+    policyPresent: enabled.policy || optOut.policy,
+    port: Number.isInteger(port) && port > 1024 && port < 65536 ? port : 4319,
+  };
+}
+
+export function desiredSettings(port: number): Record<string, unknown> {
+  return {
+    enabled: true,
+    exporterType: 'otlp-http',
+    otlpEndpoint: `http://127.0.0.1:${port}`,
+    captureContent: false,
+    captureIdentity: false,
+  };
+}
+
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+const sameEndpoint = (left: unknown, right: string) => typeof left === 'string' && left.replace(/\/+$/, '') === right.replace(/\/+$/, '');
+
+/**
+ * Environment variables that would redirect or change Copilot's export in this window. Copilot Chat itself sets
+ * OTEL_EXPORTER_OTLP_ENDPOINT (to its configured endpoint) and COPILOT_OTEL_FILE_EXPORTER_PATH (to the null device)
+ * in the extension host it shares with other extensions; those are not a user's setup.
+ */
+export function environmentConflicts(environment: Record<string, string | undefined>, configuredEndpoint: unknown): string[] {
+  return Object.keys(environment).filter((name) => {
+    if (!/^(COPILOT_OTEL_|OTEL_EXPORTER_OTLP_)/i.test(name)) return false;
+    const value = environment[name] ?? '';
+    const upper = name.toUpperCase();
+    if (upper === 'COPILOT_OTEL_FILE_EXPORTER_PATH' && NULL_DEVICES.has(value)) return false;
+    if (upper === 'OTEL_EXPORTER_OTLP_ENDPOINT' && typeof configuredEndpoint === 'string' && sameEndpoint(value, configuredEndpoint)) return false;
+    if (upper === 'COPILOT_OTEL_EXPORTER_TYPE' && value === 'otlp-http') return false;
+    if (upper === 'COPILOT_OTEL_ENABLED' && value === 'true') return false;
+    return true;
+  }).sort();
+}
+
+export class Lifecycle {
+  private readonly configuration: () => OtelConfiguration;
+  private readonly memento: Memento;
+  private readonly target: ConfigurationTarget;
+  private readonly now: () => number;
+
+  constructor(configuration: () => OtelConfiguration, memento: Memento, target: ConfigurationTarget, now: () => number = Date.now) {
+    this.configuration = configuration;
+    this.memento = memento;
+    this.target = target;
+    this.now = now;
+  }
+
+  written(): Record<string, Written> { return { ...(this.memento.get<Record<string, Written>>(WRITTEN_KEY) ?? {}) }; }
+
+  /** Conflicts in the user's settings that the companion must never overwrite. */
+  settingsConflict(port: number): ConflictReason | undefined {
+    const configuration = this.configuration();
+    const written = this.written();
+    const current = (key: string) => configuration.inspect(key)?.globalValue;
+    const ours = (key: string) => key in written && same(current(key), written[key].value);
+    const exporter = current('exporterType');
+    if (exporter !== undefined && exporter !== 'otlp-http' && !ours('exporterType')) return exporter === 'otlp-grpc' ? 'protocol' : 'exporter';
+    const endpoint = current('otlpEndpoint');
+    if (endpoint !== undefined && !sameEndpoint(endpoint, desiredSettings(port).otlpEndpoint as string) && !ours('otlpEndpoint')) return 'endpoint';
+    if (current('enabled') === false && !ours('enabled')) return 'explicit-off';
+    return undefined;
+  }
+
+  /** Writes the unset keys. Call only when collection should be on and there is no conflict. */
+  async apply(port: number): Promise<CollectionState> {
+    const configuration = this.configuration();
+    const written = this.written();
+    const wrote: string[] = [];
+    let captureOn = false;
+    for (const [key, value] of Object.entries(desiredSettings(port))) {
+      const current = configuration.inspect(key)?.globalValue;
+      if (key in written && !same(current, written[key].value)) delete written[key];
+      if (current === undefined) {
+        await configuration.update(key, value, this.target);
+        written[key] = { value, at: this.now() };
+        wrote.push(key);
+      } else if ((key === 'captureContent' || key === 'captureIdentity') && current === true) {
+        captureOn = true;
+      }
+    }
+    await this.memento.update(WRITTEN_KEY, written);
+    return { state: 'applied', wrote, captureOn };
+  }
+
+  /** Removes only keys that still hold the value the companion wrote; a changed value now belongs to the user. */
+  async undo(): Promise<string[]> {
+    const configuration = this.configuration();
+    const written = this.written();
+    const removed: string[] = [];
+    if (!Object.keys(written).length) return removed;
+    for (const [key, record] of Object.entries(written)) {
+      if (same(configuration.inspect(key)?.globalValue, record.value)) {
+        await configuration.update(key, undefined, this.target);
+        removed.push(key);
+      }
+    }
+    await this.memento.update(WRITTEN_KEY, undefined);
+    return removed;
+  }
+}
+
+export interface EvaluateInput {
+  settings: CollectionSettings;
+  telemetryEnabled: boolean;
+  destinationConfigured: boolean;
+  environment: Record<string, string | undefined>;
+}
+
+/**
+ * One evaluation of the lifecycle. Settings conflicts and the window's own environment stop participation without
+ * touching settings other windows rely on; opt-out, policy, disabling, or telemetry off undo what the companion wrote.
+ */
+export async function evaluate(lifecycle: Lifecycle, configuration: () => OtelConfiguration, input: EvaluateInput): Promise<CollectionState> {
+  const { settings } = input;
+  const off: CollectionState | undefined = settings.policyOff ? { state: 'policy-off' }
+    : settings.optOut ? { state: 'opted-out' }
+      : !settings.enabled ? { state: 'disabled', reason: 'setting' }
+        : !input.telemetryEnabled ? { state: 'disabled', reason: 'telemetry-off' } : undefined;
+  if (off) { await lifecycle.undo(); return off; }
+  if (!input.destinationConfigured) { await lifecycle.undo(); return { state: 'disabled', reason: 'no-destination' }; }
+  const conflict = lifecycle.settingsConflict(settings.port);
+  if (conflict) return { state: 'conflict', reason: conflict };
+  const configuredEndpoint = configuration().inspect('otlpEndpoint')?.globalValue ?? desiredSettings(settings.port).otlpEndpoint;
+  if (environmentConflicts(input.environment, configuredEndpoint).length) return { state: 'conflict', reason: 'environment' };
+  return lifecycle.apply(settings.port);
+}

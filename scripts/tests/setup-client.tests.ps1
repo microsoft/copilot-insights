@@ -102,6 +102,18 @@ Test-Case 'Existing Copilot OpenTelemetry settings are left alone' {
     Assert-That ((Get-Bytes $case) -eq $before) 'File changed.'
 }
 
+Test-Case 'Settings managed by the companion extension are left to it' {
+    $case = New-SettingsCase "{`n`t`"copilotInsights.collection.enabled`": true,`n`t`"github.copilot.chat.otel.otlpEndpoint`": `"http://127.0.0.1:4319`"`n}"
+    $before = Get-Bytes $case
+    Assert-Throws { Invoke-Setup $case @{ Action = 'Install'; Local = $true } } 'companion extension manages collection'
+    Assert-That ((Get-Bytes $case) -eq $before) 'File changed.'
+    $output = Invoke-Setup $case @{ Action = 'Status' }
+    Assert-That ($output -match 'Companion:\s+manages collection') 'Status does not report the companion.'
+    $optedOut = New-SettingsCase "{`n`t`"copilotInsights.collection.enabled`": true,`n`t`"copilotInsights.collection.optOut`": true`n}"
+    Invoke-Setup $optedOut @{ Action = 'Install'; Local = $true } | Out-Null
+    Assert-That ((Get-Content -Raw -LiteralPath $optedOut.Settings | ConvertFrom-Json -AsHashtable)['github.copilot.chat.otel.enabled'] -eq $true) 'An opted-out companion must not block the script.'
+}
+
 Test-Case 'Telemetry turned off in settings is respected' {
     $case = New-SettingsCase "{`n`t`"telemetry.telemetryLevel`": `"off`"`n}"
     $before = Get-Bytes $case

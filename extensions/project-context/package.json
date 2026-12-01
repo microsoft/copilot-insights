@@ -36,7 +36,15 @@
         "copilotInsights.authentication": { "type": "string", "enum": ["local", "entra"], "default": "local", "scope": "machine", "description": "Local evaluation has no authentication. Production requires HTTPS and an Entra Insights.Publisher assignment." },
         "copilotInsights.tenantId": { "type": "string", "default": "", "scope": "machine", "description": "Production Entra tenant GUID. Never read from the workspace project file." },
         "copilotInsights.clientId": { "type": "string", "default": "", "scope": "machine", "description": "Entra public-client app registration authorized for the Context.Publish delegated permission." },
-        "copilotInsights.apiAudience": { "type": "string", "default": "", "scope": "machine", "description": "Insights API app registration client ID, not the portal client ID." }
+        "copilotInsights.apiAudience": { "type": "string", "default": "", "scope": "machine", "description": "Insights API app registration client ID, not the portal client ID." },
+        "copilotInsights.collection.enabled": { "type": "boolean", "default": false, "scope": "machine", "markdownDescription": "Turn on Copilot's OpenTelemetry export to a local forwarder that this companion starts. Fills only unset `github.copilot.chat.otel.*` user settings and removes only what it wrote. Requires VS Code telemetry and a configured destination. See the client setup guide." },
+        "copilotInsights.collection.optOut": { "type": "boolean", "default": false, "scope": "machine", "markdownDescription": "Stop collection on this machine and remove the Copilot settings the companion wrote. Always wins over `#copilotInsights.collection.enabled#`." },
+        "copilotInsights.forwarder.port": { "type": "number", "default": 4319, "minimum": 1025, "maximum": 65535, "scope": "machine", "description": "Loopback port of the local forwarder's OTLP/HTTP receiver that Copilot exports to." },
+        "copilotInsights.forwarder.profile": { "type": "string", "enum": ["upstream"], "enumDescriptions": ["Forward to a central Copilot Insights collector with a Microsoft Entra token from the Azure CLI."], "default": "upstream", "scope": "machine", "description": "Where the local forwarder sends the filtered telemetry." },
+        "copilotInsights.forwarder.upstreamEndpoint": { "type": "string", "default": "", "scope": "machine", "description": "HTTPS endpoint of the central collector for the upstream profile, from your administrator." },
+        "copilotInsights.forwarder.upstreamScope": { "type": "string", "default": "", "scope": "machine", "description": "Entra token scope for the central collector, such as api://<application-id>/Telemetry.Write, from your administrator." },
+        "copilotInsights.forwarder.downloadBaseUrl": { "type": "string", "default": "https://github.com/microsoft/copilot-insights/releases/download", "scope": "machine", "description": "Release download base for the forwarder binary, for mirrors. The binary is always verified against checksums built into the companion." },
+        "copilotInsights.forwarder.executablePath": { "type": "string", "default": "", "scope": "machine", "description": "Path to a forwarder binary an administrator deployed. When set, nothing is downloaded and the companion does not verify the binary." }
       }
     }
   }
