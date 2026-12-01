@@ -83,6 +83,36 @@ jobs:
         if: always()
         run: docker compose -f deploy/local/compose.yaml down
 
+  forwarder:
+    name: Slim forwarder build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: collector/components/go.mod
+          cache: false
+
+      - name: Build otelcol-ci for linux-x64
+        shell: pwsh
+        run: ./scripts/build-forwarder.ps1 -Target linux-x64
+
+      - name: Validate every profile with the slim build
+        env:
+          CI_ORGANIZATION_ID: ci
+          CI_OIDC_ISSUER_URL: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0
+          CI_OIDC_AUDIENCE: 00000000-0000-0000-0000-000000000001
+          AZURE_CLIENT_ID: 00000000-0000-0000-0000-000000000002
+          APPLICATIONINSIGHTS_CONNECTION_STRING: InstrumentationKey=00000000-0000-0000-0000-000000000003;IngestionEndpoint=https://example.invalid/
+          CI_UPSTREAM_ENDPOINT: https://collector.example.invalid
+          CI_UPSTREAM_SCOPE: api://00000000-0000-0000-0000-000000000001/Telemetry.Write
+        run: |
+          for profile in local azure forwarder; do
+            collector/_build/linux-x64/otelcol-ci validate \
+              --config=collector/config/base.yaml "--config=collector/config/${profile}.yaml"
+          done
+
   typescript:
     name: TypeScript checks
     runs-on: ubuntu-latest
@@ -141,6 +171,10 @@ jobs:
       - name: Test the verification signal contract
         shell: pwsh
         run: ./scripts/tests/fixture-contract.tests.ps1
+
+      - name: Test the slim forwarder manifest against the profiles
+        shell: pwsh
+        run: ./scripts/tests/forwarder-build.tests.ps1
 
       - name: Test remote verification tenant and transport guards
         shell: pwsh
