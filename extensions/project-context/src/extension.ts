@@ -1,10 +1,10 @@
 import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextMarkerDocument, projectFromDocument, connectionSettings, publishWindow, identifier,
   type Connection, type Fetcher, type Registration } from './context.ts';
-import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
+import { AGENT_HOST_WRITTEN_AT_KEY, COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
 import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, gateAvailable, type WindowRegistration } from './window.ts';
 import { SessionRegistrar, nodeFs, stateDirectory, type ScanResult, type SessionFs } from './sessions.ts';
-import { StatusTracker, probe, sendHeartbeat, type Status } from './status.ts';
+import { StatusTracker, probe, restartPending, sendHeartbeat, type Status } from './status.ts';
 import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
 import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
 import type { ForwarderDeps } from './forwarder.ts';
@@ -209,8 +209,10 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
         await sessions.clear(token);
         sessionState = undefined;
       }
-      const probes = forwarding ? await probe(fetcher, gated ? token : undefined) : {};
+      const probes = { ...(forwarding ? await probe(fetcher, gated ? token : undefined) : {}), gated, sessionState, hostStartedAt: Math.round(performance.timeOrigin) };
       const next = tracker.compute(snapshot, probes, marker.optedIn);
+      // Once the Agent Host is known to run with the written settings, stop asking for a restart.
+      if (snapshot.agentHostWrittenAt && forwarding && !restartPending(snapshot, probes)) await context.globalState?.update(AGENT_HOST_WRITTEN_AT_KEY, undefined);
       const changed = next.state !== current.state || next.reason !== current.reason;
       current = next;
       if (changed) statusChanged.fire();

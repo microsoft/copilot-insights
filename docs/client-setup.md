@@ -88,9 +88,10 @@ Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contr
 |---|---|
 | `policy-off` | A policy or managed value sets `collection.enabled = false` or `optOut = true` |
 | `opted-out` | `optOut` is true |
-| `disabled` | `enabled` is false (`reason` `setting`), VS Code telemetry is off (`telemetry-off`), or no destination is configured (`no-destination`) |
-| `conflict` | A setup the companion must not overwrite (`reason` `endpoint`, `exporter`, `protocol`, `explicit-off`, `environment`), or, in `projectWindows` mode, a running forwarder whose window gate cannot be confirmed (`forwarder-ungated`) |
-| `unsupported-harness` | The Copilot build exports in a way the companion does not manage |
+| `disabled` | `enabled` is false (`reason` `setting`), VS Code telemetry is off (`telemetry-off`), no destination is configured (`no-destination`), or Copilot has not registered its settings yet, as before sign-in in a fresh profile (`copilot-not-ready`; retried when settings or extensions change) |
+| `conflict` | A setup the companion must not overwrite (`reason` `endpoint`, `exporter`, `protocol`, `explicit-off`, `environment`) in either settings section, or, in `projectWindows` mode, a running forwarder whose window gate cannot be confirmed (`forwarder-ungated`) |
+| `unsupported-harness` | The Copilot build exports in a way the companion does not manage, or, in `projectWindows` mode with the Agent Host in use, Copilot's session state cannot be read (`session-state`) |
+| `restart-required` | The companion wrote Agent Host settings, which the Agent Host reads only when VS Code starts, and no Agent Host record has reached the gate since. Without the gate (`allWindows`), an extension host started after the write counts as the restart, so a window reload can clear it early |
 | `forwarder-down` | No healthy forwarder for more than 60 seconds |
 | `export-failing` | The forwarder's export failures grew over the last 5 minutes while nothing was sent |
 | `active` | Otherwise (`reason` `capture-on` when you turned content or identity capture on) |

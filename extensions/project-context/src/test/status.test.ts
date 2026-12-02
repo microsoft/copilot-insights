@@ -32,6 +32,20 @@ test('each collection state is reported in order, with fixed reason codes only',
   assert.deepEqual([status.companionVersion, status.projectWindow], ['1.2.3', false]);
 });
 
+test('Agent Host settings need a restart until an Agent Host record proves it, and an unreadable session state is reported', () => {
+  const written = { ...snapshot(applied, leader), agentHost: applied, agentHostWrittenAt: 10_000 };
+  const state = (probes: object) => { const { state, reason } = new StatusTracker('1.0.0').compute(written, probes, true, 20_000); return reason ? `${state}:${reason}` : state; };
+  assert.equal(state({ gated: true, gate: { held: 0, gated: 0 } }), 'restart-required');
+  assert.equal(state({ gated: true, gate: { held: 0, gated: 0, lastSessionRecordAt: 9_000 } }), 'restart-required', 'A record from before the write proves nothing.');
+  assert.equal(state({ gated: true, gate: { held: 0, gated: 0, lastSessionRecordAt: 11_000 } }), 'active');
+  assert.equal(state({ gated: false, hostStartedAt: 5_000 }), 'restart-required');
+  assert.equal(state({ gated: false, hostStartedAt: 15_000 }), 'active', 'Without the gate, an extension host started after the write is the evidence.');
+  assert.equal(state({ gated: true, sessionState: 'unavailable', gate: { held: 0, gated: 0 } }), 'unsupported-harness:session-state', 'Agent Host records cannot be tied to projects.');
+  assert.equal(state({ gated: false, sessionState: 'unavailable', hostStartedAt: 15_000 }), 'active', 'The session state matters only for project-scoped collection.');
+  const conflict = new StatusTracker('1.0.0').compute({ ...written, lifecycle: { state: 'conflict', reason: 'endpoint' } }, { gated: true }, true, 20_000);
+  assert.equal(conflict.state, 'conflict', 'Conflicts come first.');
+});
+
 test('the forwarder is reported down only after 60 seconds, then recovers', () => {
   const tracker = new StatusTracker('1.0.0');
   const down = snapshot(applied, { role: 'down', reason: 'no-build' });

@@ -3,7 +3,7 @@ import type { CollectionSnapshot } from './collection.ts';
 import type { Fetcher } from './context.ts';
 import { CONTROL_PORT, METRICS_PORT } from './forwarder.ts';
 
-export type State = 'active' | 'disabled' | 'opted-out' | 'conflict' | 'forwarder-down' | 'export-failing' | 'unsupported-harness' | 'policy-off';
+export type State = 'active' | 'disabled' | 'opted-out' | 'conflict' | 'forwarder-down' | 'export-failing' | 'unsupported-harness' | 'restart-required' | 'policy-off';
 
 export interface Status {
   state: State;
@@ -34,9 +34,27 @@ export interface Probes {
   /** Exporter counters, or undefined when the metrics endpoint is unreachable. */
   exporter?: ExporterCounts;
   /** Window gate counters from GET /v1/status. */
-  gate?: { held: number; gated: number };
+  gate?: { held: number; gated: number; lastSessionRecordAt?: number };
   /** The Copilot build exports in a way the companion does not manage. */
   unsupportedHarness?: boolean;
+  /** Project-scoped collection is on (the gate is in place). */
+  gated?: boolean;
+  /** Whether Copilot's session state directory could be listed (session path). */
+  sessionState?: 'ok' | 'unavailable';
+  /** When this extension host started. */
+  hostStartedAt?: number;
+}
+
+/**
+ * Whether Agent Host settings the companion wrote may not be in effect yet. With the gate, an Agent Host record
+ * arriving after the write proves it; without it, an extension host started after the write is the best evidence
+ * available (a window reload also restarts the extension host, so this can clear early).
+ */
+export function restartPending(snapshot: CollectionSnapshot | undefined, probes: Probes): boolean {
+  const writtenAt = snapshot?.agentHostWrittenAt;
+  if (!writtenAt) return false;
+  if (probes.gated) return !(probes.gate?.lastSessionRecordAt && probes.gate.lastSessionRecordAt > writtenAt);
+  return !(probes.hostStartedAt && probes.hostStartedAt > writtenAt);
 }
 
 const FORWARDER_GRACE_MS = 60_000;
@@ -60,6 +78,11 @@ export class StatusTracker {
     if (lifecycle.state === 'disabled') return { ...base, state: 'disabled', reason: lifecycle.reason ?? 'setting' };
     if (lifecycle.state === 'conflict') return { ...base, state: 'conflict', reason: lifecycle.reason };
     if (probes.unsupportedHarness) return { ...base, state: 'unsupported-harness' };
+    // The Agent Host's records can be tied to projects only through Copilot's session state.
+    if (probes.gated && snapshot.agentHost?.state === 'applied' && probes.sessionState === 'unavailable') {
+      return { ...base, state: 'unsupported-harness', reason: 'session-state' };
+    }
+    if (restartPending(snapshot, probes)) return { ...base, state: 'restart-required' };
 
     const role = snapshot.forwarder;
     if (!role || role.role === 'down') this.downSince ??= now;
@@ -94,8 +117,8 @@ export async function probe(fetcher: Fetcher, controlToken: string | undefined):
       const response = await fetcher(`http://127.0.0.1:${CONTROL_PORT}/v1/status`, {
         method: 'GET', redirect: 'error', signal: AbortSignal.timeout(2000), headers: { 'X-Copilot-Insights-Token': controlToken } });
       if (response.ok) {
-        const body = await response.json() as { held?: unknown; gated?: unknown };
-        probes.gate = { held: Number(body.held) || 0, gated: Number(body.gated) || 0 };
+        const body = await response.json() as { held?: unknown; gated?: unknown; lastSessionRecordAt?: unknown };
+        probes.gate = { held: Number(body.held) || 0, gated: Number(body.gated) || 0, ...(Number(body.lastSessionRecordAt) > 0 ? { lastSessionRecordAt: Number(body.lastSessionRecordAt) } : {}) };
       }
     } catch {}
   }

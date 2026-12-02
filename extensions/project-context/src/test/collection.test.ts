@@ -86,6 +86,7 @@ test('the Agent Host settings are managed like the Local set, remembered separat
   const restart = e.messages.find((message) => /Quit and reopen VS Code/.test(message.text));
   assert.deepEqual(restart?.actions, ['Quit VS Code']);
   assert.equal(e.extension.collection?.current()?.agentHost?.state, 'applied');
+  assert.equal(e.extension.api.getStatus().state, 'restart-required');
 
   e.messages.length = 0;
   await e.extension.collection!.refresh();
