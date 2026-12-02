@@ -237,6 +237,8 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     context.subscriptions.push(
       vscode.workspace.onDidChangeConfiguration((event) => { if (COLLECTION_SECTIONS.some((section) => event.affectsConfiguration(section))) void active.refresh(); }),
       vscode.env.onDidChangeTelemetryEnabled(() => { void active.refresh(); }),
+      // Copilot registers its settings only after sign-in, which shows up as an extension change.
+      ...(vscode.extensions?.onDidChange ? [vscode.extensions.onDidChange(() => { void active.refresh(); })] : []),
       ...(context.secrets?.onDidChange ? [context.secrets.onDidChange((event) => { if (event.key === SECRET_KEY) void active.refresh(); })] : []),
       { dispose() { clearInterval(collectionTimer); clearTimeout(watchTimer); watcher?.close(); void active.dispose(); } },
     );

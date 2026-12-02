@@ -4,11 +4,14 @@ import type { ConfigurationTarget, WorkspaceConfiguration } from 'vscode';
 
 export const OTEL_SECTION = 'github.copilot.chat.otel';
 export const WRITTEN_KEY = 'copilotInsights.lifecycle.written';
+/** The Agent Host's own export settings; it ignores github.copilot.chat.otel.* and reads these only when VS Code starts. */
+export const AGENT_HOST_SECTION = 'chat.agentHost.otel';
+export const AGENT_HOST_WRITTEN_KEY = 'copilotInsights.lifecycle.written.agentHost';
 export const NULL_DEVICES = new Set(['/dev/null', 'NUL', '\\\\.\\NUL', '\\\\.\\nul', 'nul']);
 
 export type ConflictReason = 'endpoint' | 'exporter' | 'protocol' | 'explicit-off' | 'environment' | 'forwarder-ungated';
 export type CollectionState =
-  | { state: 'disabled'; reason?: 'setting' | 'telemetry-off' | 'no-destination' }
+  | { state: 'disabled'; reason?: 'setting' | 'telemetry-off' | 'no-destination' | 'copilot-not-ready' }
   | { state: 'opted-out' }
   | { state: 'policy-off' }
   | { state: 'conflict'; reason: ConflictReason }
@@ -87,15 +90,17 @@ export class Lifecycle {
   private readonly memento: Memento;
   private readonly target: ConfigurationTarget;
   private readonly now: () => number;
+  private readonly writtenKey: string;
 
-  constructor(configuration: () => OtelConfiguration, memento: Memento, target: ConfigurationTarget, now: () => number = Date.now) {
+  constructor(configuration: () => OtelConfiguration, memento: Memento, target: ConfigurationTarget, now: () => number = Date.now, writtenKey = WRITTEN_KEY) {
     this.configuration = configuration;
     this.memento = memento;
     this.target = target;
     this.now = now;
+    this.writtenKey = writtenKey;
   }
 
-  written(): Record<string, Written> { return { ...(this.memento.get<Record<string, Written>>(WRITTEN_KEY) ?? {}) }; }
+  written(): Record<string, Written> { return { ...(this.memento.get<Record<string, Written>>(this.writtenKey) ?? {}) }; }
 
   /** Conflicts in the user's settings that the companion must never overwrite. */
   settingsConflict(port: number): ConflictReason | undefined {
@@ -123,14 +128,20 @@ export class Lifecycle {
       if (key in written && !ours) delete written[key];
       // Unset keys are filled; a key that still holds what the companion wrote follows a changed value (such as the port).
       if (current === undefined || (ours && !same(current, value))) {
-        await configuration.update(key, value, this.target);
+        try {
+          await configuration.update(key, value, this.target);
+        } catch {
+          // In a fresh profile Copilot registers its settings only after sign-in; writing an unregistered key throws.
+          await this.memento.update(this.writtenKey, Object.keys(written).length ? written : undefined);
+          return { state: 'disabled', reason: 'copilot-not-ready' };
+        }
         written[key] = { value, at: this.now() };
         wrote.push(key);
       } else if ((key === 'captureContent' || key === 'captureIdentity') && current === true) {
         captureOn = true;
       }
     }
-    await this.memento.update(WRITTEN_KEY, written);
+    await this.memento.update(this.writtenKey, written);
     return { state: 'applied', wrote, captureOn };
   }
 
@@ -146,7 +157,7 @@ export class Lifecycle {
         removed.push(key);
       }
     }
-    await this.memento.update(WRITTEN_KEY, undefined);
+    await this.memento.update(this.writtenKey, undefined);
     return removed;
   }
 }
