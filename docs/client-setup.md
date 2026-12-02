@@ -58,7 +58,7 @@ The VSIX contains the collector profiles under `forwarder/config/`, and the forw
 
 Machine settings are read from user scope only, so a workspace cannot change them. A policy or managed value for `enabled` or `optOut` is recognised and reported.
 
-For `directAzure`, run **Copilot Insights: Set Application Insights Connection String**. The connection string is kept in VS Code SecretStorage, never in settings, and reaches only the forwarder's environment; **Clear Application Insights Connection String** removes it. Another extension can set it through the [API](#status-and-api) (`setDestination`); you are told the writer and the ingestion host the first time and whenever a different writer or host replaces it.
+For `directAzure`, run **Copilot Insights: Set Application Insights Connection String**. The connection string is kept in VS Code SecretStorage, never in settings, and reaches only the forwarder's environment; **Clear Application Insights Connection String** removes it. The commands do not change `copilotInsights.forwarder.profile`. Another extension can select the profile and set the connection string through the [API](#status-and-api) (`setDestination`); you are told the writer and the ingestion host the first time and whenever a different writer or host replaces it.
 
 When collection is enabled, VS Code telemetry is on, and a destination is configured, the companion:
 
@@ -107,11 +107,13 @@ interface CopilotInsightsApi {
     dropped?: { held: number; gated: number; exportFailed: number } };
   onDidChangeStatus(listener: () => unknown): { dispose(): unknown };
   setCollection(change: { enabled?: boolean | null; optOut?: boolean | null }, writer: string): Promise<'applied' | 'policy' | 'user-set'>;
-  setDestination(change: { connectionString: string | null }, writer: string): Promise<'applied' | 'invalid'>;
+  setDestination(destination: { profile: 'directAzure'; connectionString: string | null }, writer: string): Promise<'applied' | 'policy' | 'user-set'>;
 }
 ```
 
 `setCollection` writes `copilotInsights.collection.enabled`/`optOut` at user scope and records `writer` (an identifier such as the calling extension's ID). Passing `null` clears a value, but only one the same writer set. A value the user set directly is left alone and returns `user-set`, a policy or managed value returns `policy`, and a later change by the user makes the value the user's. A tool that carries its own opt-out over to the companion therefore undoes only what it wrote.
+
+`setDestination` selects the `directAzure` profile under the same rules and, when that is accepted, stores the connection string in SecretStorage; a profile the user or a policy chose is left alone and nothing is stored. `connectionString: null` releases the profile and the connection string, again only for the writer that set them. A malformed connection string throws. The writer and ingestion host are announced as described above.
 
 ## Local development and administrator diagnostics
 

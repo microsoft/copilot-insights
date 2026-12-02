@@ -54,6 +54,60 @@ test('the direct destination needs a stored connection string and an organizatio
   assert.deepEqual([entra?.overlays, entra?.environment.AZURE_TOKEN_CREDENTIALS], [['direct-azure-entra.yaml'], 'AzureCLICredential']);
 });
 
+test('setDestination selects the direct profile and stores the connection string with the setCollection writer rules', async (t) => {
+  const storage = await mkdtemp(join(tmpdir(), 'copilot-insights-destination-api-'));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const subscriptions: { dispose(): void }[] = [];
+  t.after(() => subscriptions.forEach((entry) => entry.dispose()));
+  const user: Record<string, unknown> = {};
+  let policy: Record<string, unknown> = {};
+  const state = new Map<string, unknown>();
+  const store = secrets();
+  const notes: string[] = [];
+  const disposable = () => ({ dispose() {} });
+  const api: any = {
+    env: { sessionId: 'native-window', isTelemetryEnabled: true, onDidChangeTelemetryEnabled: disposable },
+    ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Left: 1 },
+    Uri: { joinPath: (base: string, ...parts: string[]) => [base, ...parts].join('/') },
+    window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), showWarningMessage: async () => undefined,
+      showInformationMessage: async (message: string) => { notes.push(message); return undefined; } },
+    commands: { registerCommand: disposable, executeCommand: async () => {} },
+    workspace: {
+      workspaceFolders: undefined, onDidChangeConfiguration: disposable, onDidChangeWorkspaceFolders: disposable,
+      getConfiguration: () => ({
+        inspect: (key: string) => ({ defaultValue: key === 'forwarder.profile' ? 'upstream' : undefined, globalValue: user[key] }),
+        get: (key: string) => key in policy ? policy[key] : user[key] ?? (key === 'forwarder.profile' ? 'upstream' : undefined),
+        update: async (key: string, value: unknown) => { if (value === undefined) delete user[key]; else user[key] = value; },
+      }),
+      fs: { stat: async () => { throw new Error('Missing'); }, readFile: async () => { throw new Error('Missing'); } },
+    },
+  };
+  const extension = await activateWithApi(api, {
+    subscriptions, secrets: store as any, extensionPath: extensionRoot, globalStorageUri: { fsPath: storage } as any,
+    globalState: { get: (key: string) => state.get(key) as any, update: async (key: string, value: unknown) => { if (value === undefined) state.delete(key); else state.set(key, value); } } as any,
+  }, async () => Response.json({ sessionId: 'native-window', status: 'unattributed' }), { homedir: storage });
+  const host = extension.api;
+
+  await assert.rejects(host.setDestination({ profile: 'directAzure', connectionString: 'InstrumentationKey=bad' }, 'example.host-extension'), /InstrumentationKey/);
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: secret }, 'example.host-extension'), 'applied');
+  assert.deepEqual([user['forwarder.profile'], store.data.get(SECRET_KEY)], ['directAzure', secret]);
+  assert.match(notes.join('\n'), /ingest\.example\.invalid, as set by example\.host-extension/);
+
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: null }, 'example.other-extension'), 'user-set', 'Only the writer that set it releases it.');
+  assert.deepEqual([user['forwarder.profile'], store.data.has(SECRET_KEY)], ['directAzure', true]);
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: null }, 'example.host-extension'), 'applied');
+  assert.deepEqual(['forwarder.profile' in user, store.data.has(SECRET_KEY)], [false, false]);
+
+  user['forwarder.profile'] = 'upstream';
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: secret }, 'example.host-extension'), 'user-set', 'A profile the user chose is left alone.');
+  assert.deepEqual([user['forwarder.profile'], store.data.has(SECRET_KEY)], ['upstream', false], 'and no connection string is stored for it.');
+
+  delete user['forwarder.profile'];
+  policy = { 'forwarder.profile': 'upstream' };
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: secret }, 'example.host-extension'), 'policy');
+  assert.equal(store.data.has(SECRET_KEY), false);
+});
+
 async function filesUnder(directory: string): Promise<string[]> {
   const files: string[] = [];
   for (const name of await readdir(directory)) {

@@ -5,8 +5,8 @@ import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, gateAvailable, type WindowRegistration } from './window.ts';
 import { SessionRegistrar, nodeFs, stateDirectory, type ScanResult, type SessionFs } from './sessions.ts';
 import { StatusTracker, probe, restartPending, sendHeartbeat, type Status } from './status.ts';
-import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
-import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
+import { Emitter, selectProfile, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
+import { SECRET_KEY, WRITER_KEY as DESTINATION_WRITER_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
 import type { ForwarderDeps } from './forwarder.ts';
 
 type VSCode = typeof import('vscode');
@@ -265,10 +265,21 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       await collection?.refresh();
       return result;
     },
-    async setDestination(change, writer) {
+    async setDestination(destination, writer) {
       if (!globalState || !context.secrets) throw new Error('Collection is not available in this host.');
-      const result = await setConnectionString(context.secrets, globalState, change.connectionString, writer,
-        (message) => { void vscode.window.showInformationMessage(message); });
+      if (destination?.profile !== 'directAzure') throw new Error('Only the directAzure destination can be set.');
+      const { connectionString } = destination;
+      if (connectionString !== null && !ingestionHost(connectionString)) {
+        throw new Error('The connection string needs an InstrumentationKey and an HTTPS IngestionEndpoint.');
+      }
+      const notify = (message: string) => { void vscode.window.showInformationMessage(message); };
+      const result = await selectProfile(() => vscode.workspace.getConfiguration('copilotInsights'), globalState, vscode.ConfigurationTarget.Global,
+        connectionString !== null, writer);
+      if (connectionString !== null && result === 'applied') {
+        await setConnectionString(context.secrets, globalState, connectionString, writer, notify);
+      } else if (connectionString === null && globalState.get<{ writer: string }>(DESTINATION_WRITER_KEY)?.writer === writer) {
+        await setConnectionString(context.secrets, globalState, null, writer, notify);
+      }
       await collection?.refresh();
       return result;
     },
@@ -282,8 +293,15 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       prompt: 'Stored in VS Code secret storage on this machine and passed only to the local forwarder.',
       validateInput: (input) => ingestionHost(input) ? undefined : 'Paste a connection string with an InstrumentationKey and an HTTPS IngestionEndpoint.',
     });
-    if (value) await api.setDestination({ connectionString: value }, 'user');
-  }), vscode.commands.registerCommand('copilotInsights.clearDirectAzureConnection', () => api.setDestination({ connectionString: null }, 'user')));
+    if (value && context.secrets && globalState) {
+      await setConnectionString(context.secrets, globalState, value, 'user', (message) => { void vscode.window.showInformationMessage(message); });
+      await collection?.refresh();
+    }
+  }), vscode.commands.registerCommand('copilotInsights.clearDirectAzureConnection', async () => {
+    if (!context.secrets || !globalState) return;
+    await setConnectionString(context.secrets, globalState, null, 'user', () => {});
+    await collection?.refresh();
+  }));
   return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState, sessionState: () => sessionState, api };
 }
 
