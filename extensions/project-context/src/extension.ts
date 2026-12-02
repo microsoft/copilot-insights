@@ -55,18 +55,25 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     queue = queue.catch(() => {}).then(async () => {
       if (disposed || configurationChanged) return;
       try {
-        connection ??= connectionSettings(vscode.workspace.getConfiguration('copilotInsights'));
         const marker = markerFromDocument(await readDocument());
         const project = marker.project;
-        let token: string | undefined;
-        if (connection.authentication === 'entra') {
-          const session = await vscode.authentication.getSession('microsoft', connection.scopes,
-            interactive ? { createIfNone: true } : { silent: true });
-          token = session?.accessToken;
+        // Direct export has no portal; register only when a portal endpoint was configured explicitly.
+        const settings = vscode.workspace.getConfiguration('copilotInsights');
+        const portal = !(settings.inspect<string>('forwarder.profile')?.globalValue === 'directAzure' && settings.inspect('endpoint')?.globalValue === undefined);
+        if (portal) {
+          connection ??= connectionSettings(settings);
+          let token: string | undefined;
+          if (connection.authentication === 'entra') {
+            const session = await vscode.authentication.getSession('microsoft', connection.scopes,
+              interactive ? { createIfNone: true } : { silent: true });
+            token = session?.accessToken;
+          }
+          lastResult = await publishWindow(connection, vscode.env.sessionId, project, token, fetcher);
+          if (disposed || configurationChanged) return;
+        } else {
+          lastResult = undefined;
         }
-        lastResult = await publishWindow(connection, vscode.env.sessionId, project, token, fetcher);
-        if (disposed || configurationChanged) return;
-        if (lastResult.status === 'reload-required') {
+        if (lastResult?.status === 'reload-required') {
           status.text = '$(debug-restart) Insights: reload for project';
           status.command = 'copilotInsights.reloadForProject';
           status.tooltip = 'This window\'s project binding is closed. New and boundary-crossing activity is unattributed. Reload before doing more Copilot work; if the window ID is reused, close and reopen the folder.';

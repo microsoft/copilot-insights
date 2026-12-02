@@ -142,6 +142,19 @@ test('a window another tool opted in without a project registers as unattributed
   assert.match(editor.status.tooltip!, /opts in without a specific project[\s\S]*Set by example-tool/);
 });
 
+test('under direct export the portal is registered only when an endpoint is configured, and the status bar shows the project', async (context) => {
+  const editor = mockEditor(context, new Map([[documentPath, JSON.stringify({ project: 'contoso.alpha' })]]));
+  editor.api.workspace.getConfiguration = () => configuration({ 'forwarder.profile': 'directAzure' });
+  await activateWithApi(editor.api, editor.context, editor.fetcher);
+  assert.deepEqual(editor.requests, [], 'No portal registration, so no "registration needed".');
+  assert.equal(editor.status.text, '$(project) Insights: contoso.alpha');
+
+  const configured = mockEditor(context, new Map([[documentPath, JSON.stringify({ project: 'contoso.alpha' })]]));
+  configured.api.workspace.getConfiguration = () => configuration({ 'forwarder.profile': 'directAzure', endpoint: 'http://127.0.0.1:3000' });
+  await activateWithApi(configured.api, configured.context, configured.fetcher);
+  assert.deepEqual(configured.requests, [{ sessionId: configured.api.env.sessionId, project: 'contoso.alpha' }]);
+});
+
 test('an existing project-folder ignore file is left to the repository owner', async (context) => {
   const ignorePath = 'workspace-first/.copilot-insights/.gitignore';
   const editor = mockEditor(context, new Map([[ignorePath, '!project.json\n']]));
