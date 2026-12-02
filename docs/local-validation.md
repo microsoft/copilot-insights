@@ -307,6 +307,25 @@ Get-Process -Name otelcol-contrib,Aspire.Dashboard,aspire -ErrorAction SilentlyC
 
 There is no automatic startup configured for the native fallback. Stopping its services does not remove the generated output or tool archives.
 
+## Agent Host (Copilot harness) qualification
+
+**Status: not yet qualified here.** Current VS Code runs chats in the Agent Host. A prototype run on VS Code 1.148 (built-in Copilot Chat 0.76.0, Agent Host runtime `github-copilot` 1.0.114) reported the following; the [`agenthost` fixture](../fixtures/copilot-otlp/agenthost-1.0.0-copilot.expect.json) is synthetic and shaped after it, and a sanitized native recording should replace or extend it:
+
+- Export needs `chat.agentHost.otel.*` (`enabled`, `exporterType`, `otlpEndpoint`, `captureContent`, `captureIdentity`); `github.copilot.chat.otel.*` does not apply. The Agent Host reads them only when VS Code starts.
+- The resource is `service.name = github-copilot`, `service.namespace = vscode.agent-host`, with no `session.id`. `invoke_agent`, `chat`, and `execute_tool` spans carry `gen_ai.conversation.id`; about 91% of spans carried it directly or through their trace; the rest were timing spans.
+- `gen_ai.conversation.id` equals the `id` in `~/.copilot/session-state/<id>/workspace.yaml`, whose `cwd` is the session's folder.
+- Spans carry `vscode.agent_host.session.title` (derived from the prompt) and `vscode.agent_host.session.uri`, which the allow-list drops, and many `session.timing.*` spans, which the operation filter drops.
+
+**Record the export.** In a disposable profile (`code --user-data-dir <tmp> --extensions-dir <tmp>`), set `chat.agentHost.otel.enabled = true`, `exporterType = "file"`, and an `outfile` path outside any repository, quit and reopen VS Code, run an Agent-mode chat that reads a file, and compare `gen_ai.conversation.id` with the new session's `workspace.yaml`. Sanitize the file with `./scripts/sanitize-otlp.ps1` and review it before adding it as a fixture.
+
+**Check project-scoped collection.** With the companion under `--extensionDevelopmentPath`, `copilotInsights.collection.enabled = true`, `collection.scope = "projectWindows"`, a project marker in the opened folder, and `forwarder.executablePath` set to a local `otelcol-ci` build:
+
+1. Accept the restart prompt, then quit and reopen VS Code.
+2. Run an Agent-mode chat that reads a file.
+3. On `http://127.0.0.1:4321/metrics`, check that `otelcol_windowgate_records{path="session",outcome="passed"}` grew.
+4. Repeat in a folder without a marker, and check that `outcome="dropped"` grew and nothing passed.
+5. Check that **Copilot Insights: Show Collection Status** moves from `restart-required` to `active`.
+
 ## Not qualified by this run
 
 - Other VS Code/Copilot versions, Agent Host, terminal CLI, remote-host telemetry, and full native signal coverage beyond the tested Local sample.

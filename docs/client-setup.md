@@ -45,7 +45,8 @@ The VSIX contains the collector profiles under `forwarder/config/`, and the forw
 |---|---|---|
 | `copilotInsights.collection.enabled` | `false` | Turn collection on |
 | `copilotInsights.collection.optOut` | `false` | Turn collection off on this machine; always wins over `enabled` |
-| `copilotInsights.collection.scope` | `"allWindows"` | `"projectWindows"` collects only from windows with a project marker ([below](#window-scoped-collection)) |
+| `copilotInsights.collection.scope` | `"allWindows"` | `"projectWindows"` collects only from windows and Copilot sessions working in a folder with a project marker ([below](#window-scoped-collection)) |
+| `copilotInsights.sessions.stateDirectory` | `""` | Copilot's session state directory, read in `projectWindows` mode; empty means `~/.copilot/session-state` |
 | `copilotInsights.forwarder.port` | `4319` | Loopback port Copilot exports to |
 | `copilotInsights.forwarder.profile` | `"upstream"` | Destination profile: `upstream` forwards to a central collector; `directAzure` exports to your own Application Insights ([trust trade-off](architecture.md#direct-export-to-azure-monitor)) |
 | `copilotInsights.forwarder.upstreamEndpoint` | `""` | HTTPS central collector endpoint (`upstream`) |
@@ -63,6 +64,9 @@ For `directAzure`, run **Copilot Insights: Set Application Insights Connection S
 When collection is enabled, VS Code telemetry is on, and a destination is configured, the companion:
 
 - **Fills only unset settings.** It writes `github.copilot.chat.otel.enabled`, `exporterType = "otlp-http"`, `otlpEndpoint = http://127.0.0.1:<port>`, and `captureContent`/`captureIdentity = false` at user scope only when each is unset, and records each value it wrote. If you turned content or identity capture on, it leaves that and reports it; the allow-list still strips those fields.
+- **Manages the Agent Host too.** Current VS Code runs chats in the Agent Host, which ignores `github.copilot.chat.otel.*` and exports only through `chat.agentHost.otel.*`. When that section exists, the companion manages it with the same rules, records it separately, and asks you once to quit and reopen VS Code, because the Agent Host reads it only at start; the status is `restart-required` until then.
+- **Waits for Copilot.** In a fresh profile Copilot registers its settings only after sign-in. Until then the status is `disabled` (`copilot-not-ready`), not a conflict, and the companion tries again when settings or extensions change.
+- **Starts the forwarder first.** The forwarder is started, or confirmed, before any endpoint is written. Records Copilot exports before the companion activates in a window, for example in the first seconds after VS Code starts, can fail to send and are lost; nothing else is.
 - **Never overwrites your setup.** Another endpoint, a non-OTLP exporter, `otlp-grpc`, an explicit `enabled: false`, or `COPILOT_OTEL_*`/`OTEL_EXPORTER_OTLP_*` variables in the window's environment are a conflict: it writes nothing. The variables Copilot Chat itself sets in the extension host it shares with other extensions (its endpoint, and the file exporter pointed at the null device) are not a conflict. An environment conflict stops only that window, never the user settings other windows use.
 - **Undoes only what it wrote.** Disabling, opting out, a policy turning collection off, or turning VS Code telemetry off removes a key only if it still holds the value the companion wrote; a value you changed is yours. A value it wrote follows a changed setting, such as a new forwarder port, and it asks you to reload.
 - **Supervises one forwarder per machine.** The first window that finds no healthy forwarder on `127.0.0.1:13134` takes a lock in its global storage and starts the forwarder (`base.yaml` plus the profile) as a child process; other windows use it. When the leading window closes, another takes over within 30 seconds. A forwarder that is down never blocks the editor. The forwarder binary is downloaded on first use and verified against SHA-256 values compiled into the companion, never fetched from the server that serves the binary; a binary in `executablePath` is the administrator's responsibility and is not verified.
@@ -71,12 +75,29 @@ Copilot reads its OpenTelemetry settings when it starts, so reload VS Code windo
 
 ### Window-scoped collection
 
-Copilot exports every window on the machine to one endpoint. With `copilotInsights.collection.scope` set to `"projectWindows"` (default `"allWindows"`, today's behaviour), the companion starts the forwarder with the [`windowgate.yaml`](../collector/config/windowgate.yaml) overlay, and only work done in project windows leaves the device:
+Copilot exports every window on the machine to one endpoint. With `copilotInsights.collection.scope` set to `"projectWindows"` (default `"allWindows"`, today's behaviour), the companion starts the forwarder with the [`windowgate.yaml`](../collector/config/windowgate.yaml) overlay, and only work done in folders with a project leaves the device. Records arrive by two paths, and the gate handles both:
+
+| Path | Source | Identifier on the record |
+|---|---|---|
+| Window | Copilot Chat in each window's extension host (Local harness; older VS Code) | Resource `session.id` = the window's `vscode.env.sessionId` |
+| Session | The Agent Host, one process serving every window (current VS Code) | `gen_ai.conversation.id` = the Copilot session id on spans and log records; no window id and no folder |
+
+**Window path.**
 
 - Each window whose first folder has a [project marker](projects.md#set-the-project-from-another-tool), including `unspecified`, registers `{ project, startTime }` with the gate on `127.0.0.1:4320` every 30 seconds and when the marker changes; clearing the marker or closing the window unregisters it. `startTime` is the window's start if the marker existed when it opened, otherwise the moment the companion first saw the marker.
 - Records from a registered window that start at or after `startTime` pass, and the gate sets `copilot_insights.project.id` (none for `unspecified`). Earlier records, records without a timestamp, and records from windows without a project are dropped.
 - Records from a window that has not registered yet are held for up to 30 seconds (8 MiB per signal), then released or dropped. Spans without a `session.id` take it from another span of the same trace that has one; metrics without one are dropped.
-- The gate counts held, released, and dropped records in the forwarder's internal metric `otelcol_windowgate_records` and in `GET /v1/status`.
+
+**Session path.** When the Agent Host starts a Copilot session it writes `<state directory>/<session id>/workspace.yaml`, whose `id` is the spans' `gen_ai.conversation.id` and whose `cwd` is the folder the session works in. In `projectWindows` mode each window's companion watches that directory (and rescans it every 30 seconds) and:
+
+- reads only `workspace.yaml`, and from it only the top-level `id` and `cwd` lines (files over 64 KiB are skipped); it opens no other file in the session directory, which holds conversation content, never writes there, and never logs or sends `cwd`;
+- resolves the project from the nearest marker in `cwd` or its ancestors, or, for a git worktree, in the main worktree, since the git-ignored marker does not travel to worktrees; a session whose folder has no project is not registered;
+- claims the session if `cwd` is inside its first workspace folder and registers it with its window id, so its records carry that `session.id` like the window path; a session no window claims within 10 seconds (for example one started from a separate agents window) is registered by the leading window without a window id. The first claim wins;
+- fixes the session's project and start (the session's start if the marker already existed, otherwise when the companion first saw it) for the session's lifetime, renews the registration while the session is active, and unregisters it when its directory goes away; registrations expire after 24 hours without activity.
+
+The session state is a Copilot client file, not a documented VS Code interface. If it is missing, moves, or changes format, no session registers and the gate drops Agent Host records: coverage is lost, never data leaked, and the status reports `unsupported-harness` (`session-state`).
+
+**Both paths.** Records with neither id take one from another record of the same trace; a trace that names two different windows or sessions is ambiguous, and its records without an id of their own are dropped; records with no id at all, such as Agent Host timing spans, are held and then dropped. The gate counts held, released, and dropped records, by path, in the forwarder's internal metric `otelcol_windowgate_records` and in `GET /v1/status`.
 
 Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contrib` and `setup-client.ps1` do not include the gate. A window that finds a forwarder another process started (for example one from `setup-client.ps1`, or one left running by a crashed window) uses it only after the gate answers on its control API with the leader's token; otherwise it writes no Copilot setting, removes the ones it wrote, and reports `conflict` (`forwarder-ungated`), so a forwarder without the gate never receives every window's activity on the companion's behalf. Cumulative metrics registered under a project still include counts from before its start; see [what the portal counts](projects.md#what-the-portal-counts).
 

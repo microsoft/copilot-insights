@@ -156,7 +156,7 @@ Test-Case 'Every replay fixture is OTLP JSONL with a named expectation and only 
         Assert-That ($expect.expectations.Count -ge 1) "Fixture $($file.Name) needs at least one expectation."
         foreach ($name in $expect.expectations.Keys) {
             $expectation = $expect.expectations[$name]
-            foreach ($key in $expectation.Keys) { Assert-That ($key -in 'description', 'spans', 'metrics', 'logs', 'present', 'absentAttributes', 'absentText', 'windows') "Unknown expectation key '$key' in $name." }
+            foreach ($key in $expectation.Keys) { Assert-That ($key -in 'description', 'spans', 'metrics', 'logs', 'present', 'absentAttributes', 'absentText', 'windows', 'sessions') "Unknown expectation key '$key' in $name." }
             foreach ($check in @($expectation.present) + @($expectation.absentAttributes)) {
                 if ($check) { Assert-That ($check.signal -in 'resource', 'span', 'metric', 'log') "Unknown signal '$($check.signal)' in $name." }
             }

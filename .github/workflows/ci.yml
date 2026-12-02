@@ -135,6 +135,7 @@ jobs:
           try {
             ./scripts/verify.ps1 @common -HoldSeconds 2
             ./scripts/replay-fixtures.ps1 -Expectation windowgate @common
+            ./scripts/replay-fixtures.ps1 -Expectation windowgate-unregistered -SettleSeconds 5 @common
           } catch {
             Get-Content "$out/collector.log" -Tail 50
             throw

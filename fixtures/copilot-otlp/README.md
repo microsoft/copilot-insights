@@ -8,8 +8,7 @@ silent coverage loss and privacy regressions when Copilot's schema changes betwe
 | `<client>-<version>-<harness>.jsonl` | One OTLP/JSON envelope (`resourceSpans`, `resourceMetrics`, or `resourceLogs`) per line, as the Collector `file` exporter writes it |
 | `<client>-<version>-<harness>.expect.json` | Named expectations: which records are kept, attribute values that must be present, attributes that must be absent, and text that must never reach the output |
 
-`synthetic-0.0.0-local` is hand-written in the Local harness shape. It is not a recording and makes no claim about what a
-real client emits.
+`synthetic-0.0.0-local` is hand-written in the Local harness shape, and `agenthost-1.0.0-copilot` in the shape the Agent Host (Copilot harness) produced on VS Code 1.148. Neither is a recording, and neither makes a claim about what a real client emits.
 
 ## Replay
 
@@ -22,10 +21,7 @@ with `copilot_insights.config.version = replay-<run>-<fixture>`, posts them to t
 the expectation. `./scripts/tests/fixture-contract.tests.ps1` checks the fixture layout and the replay and sanitizer
 logic offline.
 
-Expectation values can use placeholders: `{organization}` (the `-ExpectedOrganizationId`), `{session:<id>}` (the
-fixture's session ID as rewritten for this run), and `{agentHash:<name>}` (the keyed agent-name hash for
-`-AgentNameKey`). An expectation can list `windows` (`session`, `project`, optional `startOffsetMs`) that the replay
-registers with a window-gated forwarder's control API (`-ControlEndpoint`, `-ControlToken`) before sending.
+Expectation values can use placeholders: `{organization}` (the `-ExpectedOrganizationId`), `{session:<id>}` and `{conversation:<id>}` (a window id or Copilot session id as rewritten for this run; `session.id`, `gen_ai.conversation.id`, and feedback `conversation_id` values get a per-run suffix), and `{agentHash:<name>}` (the keyed agent-name hash for `-AgentNameKey`). An expectation can list `windows` (`session`, `project`, optional `startOffsetMs`) and `sessions` (`id`, `project`, optional `windowId` and `startOffsetMs`) that the replay registers with a window-gated forwarder's control API (`-ControlEndpoint`, `-ControlToken`) before sending. For an expectation in which nothing should pass, use a `-SettleSeconds` longer than the gate's hold.
 
 ## Adding a recording
 

@@ -318,7 +318,7 @@ if ($remote) {
 }
 
 $gated = -not [string]::IsNullOrWhiteSpace($ControlEndpoint)
-$unregisteredSession = "session-$runId-unregistered"
+$unregisteredWindow = "session-$runId-unregistered"
 function Invoke-Control([string] $method, [string] $path, $body) {
     $parameters = @{ Method = $method; Uri = '{0}{1}' -f $ControlEndpoint.TrimEnd('/'), $path; Headers = @{ 'X-Copilot-Insights-Token' = $ControlToken }; SkipHttpErrorCheck = $true; TimeoutSec = 10 }
     if ($null -ne $body) { $parameters.Body = $body | ConvertTo-Json -Compress; $parameters.ContentType = 'application/json' }
@@ -329,7 +329,7 @@ if ($gated) {
     Invoke-Control 'PUT' "/v1/windows/session-$runId" @{ project = $Project; startTime = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 60000; ttlSeconds = 300 }
     Write-Pass "Registered window session-$runId with project '$Project'"
     $unregistered = @{ resourceSpans = @(@{
-                resource   = @{ attributes = @((New-StringAttribute 'service.name' 'copilot-chat'), (New-StringAttribute 'session.id' $unregisteredSession), (New-StringAttribute 'copilot_insights.config.version' $configVersion)) }
+                resource   = @{ attributes = @((New-StringAttribute 'service.name' 'copilot-chat'), (New-StringAttribute 'session.id' $unregisteredWindow), (New-StringAttribute 'copilot_insights.config.version' $configVersion)) }
                 scopeSpans = @(@{ scope = $scope; spans = @(@{
                                 traceId = (New-HexId 16); spanId = (New-HexId 8); name = 'invoke_agent copilot'; kind = 1; startTimeUnixNano = Get-TimeNs -1000; endTimeUnixNano = Get-TimeNs 0
                                 attributes = @((New-StringAttribute 'gen_ai.operation.name' 'invoke_agent'), (New-StringAttribute 'gen_ai.agent.name' "$canary-unregistered-window"))
@@ -337,6 +337,17 @@ if ($gated) {
             }) }
     $response = Invoke-WebRequest -Method Post -Uri ('{0}/v1/traces' -f $Endpoint.TrimEnd('/')) -ContentType 'application/json' -Body ($unregistered | ConvertTo-Json -Depth 32 -Compress) -SkipHttpErrorCheck -TimeoutSec 30
     Assert-True ($response.StatusCode -eq 200) 'Forwarder accepted a record from an unregistered window'
+    # An Agent Host session nobody registered: no session.id, only the Copilot session id, and a prompt-derived title.
+    $unregisteredSession = @{ resourceSpans = @(@{
+                resource   = @{ attributes = @((New-StringAttribute 'service.name' 'github-copilot'), (New-StringAttribute 'copilot_insights.config.version' $configVersion)) }
+                scopeSpans = @(@{ scope = $scope; spans = @(@{
+                                traceId = (New-HexId 16); spanId = (New-HexId 8); name = 'invoke_agent'; kind = 1; startTimeUnixNano = Get-TimeNs -1000; endTimeUnixNano = Get-TimeNs 0
+                                attributes = @((New-StringAttribute 'gen_ai.operation.name' 'invoke_agent'), (New-StringAttribute 'gen_ai.conversation.id' "conv-$runId-unregistered"),
+                                    (New-StringAttribute 'vscode.agent_host.session.title' "$canary-session-title"))
+                            }) })
+            }) }
+    $response = Invoke-WebRequest -Method Post -Uri ('{0}/v1/traces' -f $Endpoint.TrimEnd('/')) -ContentType 'application/json' -Body ($unregisteredSession | ConvertTo-Json -Depth 32 -Compress) -SkipHttpErrorCheck -TimeoutSec 30
+    Assert-True ($response.StatusCode -eq 200) 'Forwarder accepted a record from an unregistered Agent Host session'
 }
 
 $rejectedFields = @{ 'v1/traces' = 'rejectedSpans'; 'v1/metrics' = 'rejectedDataPoints'; 'v1/logs' = 'rejectedLogRecords' }
@@ -447,8 +458,9 @@ Assert-True ((Get-AttributeValue $logRecords[0].attributes 'participant').string
 if ($gated) {
     # The unregistered window's record is held, then dropped when the hold expires; it must never be released.
     Start-Sleep -Seconds ($HoldSeconds + 2)
-    Assert-True (-not (Select-String -LiteralPath $OutputPath, $MetricsPath -SimpleMatch $canary -Quiet)) 'A record from an unregistered window never left the device'
-    Assert-True (-not (Select-String -LiteralPath $OutputPath -SimpleMatch $unregisteredSession -Quiet)) 'No resource from the unregistered window reached the output'
+    Assert-True (-not (Select-String -LiteralPath $OutputPath, $MetricsPath -SimpleMatch $canary -Quiet)) 'Records from an unregistered window and session never left the device'
+    Assert-True (-not (Select-String -LiteralPath $OutputPath -SimpleMatch $unregisteredWindow -Quiet)) 'No resource from the unregistered window reached the output'
+    Assert-True (-not (Select-String -LiteralPath $OutputPath -SimpleMatch "conv-$runId-unregistered" -Quiet)) 'No record from the unregistered Agent Host session, nor its title, reached the output'
     Invoke-Control 'DELETE' "/v1/windows/session-$runId" $null
 }
 

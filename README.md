@@ -186,7 +186,7 @@ The local demo sends telemetry directly to a local collector, which writes a fil
 | Native Local Copilot | Windows VS Code 1.140.0 / Copilot Chat 0.68.0 sample verified; wider version/runtime qualification remains open |
 | Companion-managed collection, window-scoped collection, status API | Off by default. Unit tests (mocked VS Code API), Go tests, and synthetic replays through the slim forwarder pass; native multi-window qualification remains open |
 | Direct Azure Monitor profile | Checked against a stand-in ingestion endpoint; not verified against a live Application Insights resource |
-| Copilot harness | Not yet qualified; needs a sanitized native recording |
+| Copilot harness | Not yet qualified with a native recording. The Agent Host's settings and session path are implemented and tested with a synthetic fixture shaped after a VS Code 1.148 prototype run; see [Agent Host qualification](docs/local-validation.md#agent-host-copilot-harness-qualification) |
 | Automatic client startup, macOS/Linux forwarders | The companion starts the forwarder when collection is enabled; Intune-managed startup is not implemented. Slim forwarder builds for macOS and Linux are produced but not natively qualified |
 
 The [rollout plan](docs/rollout-plan.md#current-status) tracks each milestone.

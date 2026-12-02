@@ -77,7 +77,7 @@ function Get-AgentHash([string] $name) {
 $sessionSuffix = $RunId.Substring(0, 12)
 function Resolve-Placeholder([string] $value) {
     if ($value -eq '{organization}') { return $ExpectedOrganizationId }
-    if ($value -match '^\{session:(.+)\}$') { return "$($Matches[1])-$sessionSuffix" }
+    if ($value -match '^\{(session|conversation):(.+)\}$') { return "$($Matches[2])-$sessionSuffix" }
     if ($value -match '^\{agentHash:(.+)\}$') { return Get-AgentHash $Matches[1] }
     $value
 }
@@ -98,6 +98,11 @@ function Get-Timestamps($node, [Collections.Generic.List[long]] $values) {
 
 function Update-Envelope($node, [long] $shift, [hashtable] $ids, [string] $configVersion) {
     if ($node -is [Collections.IDictionary]) {
+        # Copilot session ids (the Agent Host's gen_ai.conversation.id) are unique to the run, like window ids.
+        if ($node['key'] -in 'gen_ai.conversation.id', 'conversation_id' -and $node['value'] -is [Collections.IDictionary] -and $node['value']['stringValue']) {
+            $node['value']['stringValue'] = "$($node['value']['stringValue'])-$sessionSuffix"
+            return
+        }
         foreach ($key in @($node.Keys)) {
             $value = $node[$key]
             if ($key -like '*UnixNano' -and $value -is [string]) { $node[$key] = [string]([long]$value + $shift) }
@@ -259,6 +264,14 @@ if (-not $SkipSend) {
             $startMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + [long]($window.startOffsetMs ?? -600000)
             Invoke-Control 'PUT' "/v1/windows/$(Resolve-Placeholder $window.session)" @{ project = $window.project; startTime = $startMs; ttlSeconds = 120 }
         }
+        foreach ($session in @($item.Expected.sessions)) {
+            if (-not $session) { continue }
+            if (-not $ControlEndpoint) { throw "Expectation '$Expectation' registers sessions; pass -ControlEndpoint and -ControlToken." }
+            $startMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + [long]($session.startOffsetMs ?? -600000)
+            $body = @{ project = $session.project; startTime = $startMs; ttlSeconds = 3600 }
+            if ($session.windowId) { $body.windowId = Resolve-Placeholder $session.windowId }
+            Invoke-Control 'PUT' "/v1/sessions/$(Resolve-Placeholder $session.id)" $body
+        }
         foreach ($envelope in $item.Envelopes) {
             $uri = '{0}/v1/{1}' -f $Endpoint.TrimEnd('/'), (Get-Signal $envelope)
             $response = Invoke-WebRequest -Method Post -Uri $uri -ContentType 'application/json' -Body ($envelope | ConvertTo-Json -Depth 64 -Compress) -SkipHttpErrorCheck -MaximumRedirection 0 -TimeoutSec 30
@@ -290,6 +303,7 @@ foreach ($item in $prepared) {
     } else { Write-Host "PASS  $($item.Name) [$Expectation]" -ForegroundColor Green }
     if (-not $SkipSend -and $ControlEndpoint) {
         foreach ($window in @($expected.windows)) { if ($window) { Invoke-Control 'DELETE' "/v1/windows/$(Resolve-Placeholder $window.session)" $null } }
+        foreach ($session in @($expected.sessions)) { if ($session) { Invoke-Control 'DELETE' "/v1/sessions/$(Resolve-Placeholder $session.id)" $null } }
     }
 }
 if ($failures) { throw "$failures fixture replay(s) did not match expectation '$Expectation' (run $RunId)." }
