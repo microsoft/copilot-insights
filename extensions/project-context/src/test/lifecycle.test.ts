@@ -309,7 +309,7 @@ test('in projectWindows mode, a forwarder another process started must prove its
     if (url.endsWith(':4320/v1/status')) return gate ? Response.json({ windows: 0 }) : new Response('', { status: 404 });
     if (url.includes('/api/context/windows')) return Response.json({ sessionId: 'native-window', status: 'unattributed' });
     return new Response('', { status: 200 });
-  }, { spawn: (_command, args) => { spawned.push(args); return { pid: 7, kill: () => true, once: () => undefined }; }, platform: 'linux', arch: 'x64' });
+  }, { spawn: (_command, args) => { spawned.push(args); return { pid: 7, kill: () => true, once: () => undefined }; }, platform: 'linux', arch: 'x64', homedir: storage });
   assert.deepEqual([extension.api.getStatus().state, extension.api.getStatus().reason], ['conflict', 'forwarder-ungated']);
   assert.equal(otel.size, 0, 'No Copilot setting points at a forwarder that cannot filter windows.');
   assert.equal(spawned.length, 0);

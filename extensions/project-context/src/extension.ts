@@ -3,6 +3,7 @@ import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, markerFromDocument, nextM
 import { COLLECTION_SECTIONS, Collection, upstreamDestination, type CollectionHooks, type CollectionSnapshot } from './collection.ts';
 import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, gateAvailable, type WindowRegistration } from './window.ts';
+import { SessionRegistrar, nodeFs, stateDirectory, type ScanResult, type SessionFs } from './sessions.ts';
 import { StatusTracker, probe, sendHeartbeat, type Status } from './status.ts';
 import { Emitter, setCollection as setCollectionSetting, type CopilotInsightsApi } from './api.ts';
 import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
@@ -11,7 +12,9 @@ import type { ForwarderDeps } from './forwarder.ts';
 type VSCode = typeof import('vscode');
 type ExtensionContext = Pick<import('vscode').ExtensionContext, 'subscriptions'>
   & Partial<Pick<import('vscode').ExtensionContext, 'globalState' | 'globalStorageUri' | 'extensionPath' | 'secrets' | 'extension'>>;
-export type HostDeps = Partial<Pick<ForwarderDeps, 'spawn' | 'platform' | 'arch' | 'pid' | 'isAlive' | 'parentEnvironment'>>;
+export type HostDeps = Partial<Pick<ForwarderDeps, 'spawn' | 'platform' | 'arch' | 'pid' | 'isAlive' | 'parentEnvironment'>> & {
+  sessionFs?: SessionFs; homedir?: string; watch?: (directory: string, listener: () => void) => { close(): void };
+};
 export type { CopilotInsightsApi } from './api.ts';
 
 const HEARTBEAT_INTERVAL_MS = 5 * 60_000;
@@ -163,6 +166,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
 
   let collection: Collection | undefined;
   let windowState: WindowRegistration | undefined;
+  let sessionState: ScanResult | undefined;
   const version = String(context.extension?.packageJSON?.version ?? '0.0.0');
   const tracker = new StatusTracker(version);
   let current: Status = tracker.compute(undefined, {}, false);
@@ -171,6 +175,25 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
 
   if (context.globalState && context.globalStorageUri) {
     const registrar = new WindowRegistrar(vscode.env.sessionId, Math.round(performance.timeOrigin), markerFromDocument(await readDocument()), fetcher);
+    const sessions = new SessionRegistrar(vscode.env.sessionId, folder?.uri?.fsPath, {
+      fs: host.sessionFs ?? nodeFs, fetcher, now: Date.now, platform: host.platform ?? process.platform, startedAt: Date.now() });
+    let watcher: { directory: string; close(): void } | undefined;
+    let watchTimer: ReturnType<typeof setTimeout> | undefined;
+    const watchSessions = (directory: string) => {
+      if (watcher?.directory === directory) return;
+      watcher?.close();
+      watcher = undefined;
+      try {
+        // Watchers miss events on some file systems; the 30-second evaluation rescans anyway.
+        const watch = host.watch ?? ((target: string, listener: () => void) => require('node:fs').watch(target, listener));
+        const handle = watch(directory, () => {
+          clearTimeout(watchTimer);
+          watchTimer = setTimeout(() => { void collection?.refresh(); }, 1000);
+          watchTimer.unref?.();
+        });
+        watcher = { directory, close: () => handle.close() };
+      } catch {}
+    };
     const scopeOf = () => machineSetting<string>(vscode.workspace.getConfiguration('copilotInsights'), 'collection.scope').value === 'projectWindows' ? 'projectWindows' : 'allWindows';
     const afterEvaluation = async (snapshot: CollectionSnapshot) => {
       const forwarding = snapshot.lifecycle.state === 'applied' && !!snapshot.forwarder && snapshot.forwarder.role !== 'down';
@@ -178,6 +201,14 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       const token = await collection?.supervisor.controlToken();
       const marker = markerFromDocument(await readDocument());
       windowState = gated && token ? await registrar.sync(marker, token) : await registrar.clear(token);
+      if (gated && token) {
+        const directory = stateDirectory(vscode.workspace.getConfiguration('copilotInsights'), host.homedir);
+        sessionState = await sessions.scan(directory, token, snapshot.forwarder?.role === 'leader');
+        if (sessionState === 'ok') watchSessions(directory);
+      } else {
+        await sessions.clear(token);
+        sessionState = undefined;
+      }
       const probes = forwarding ? await probe(fetcher, gated ? token : undefined) : {};
       const next = tracker.compute(snapshot, probes, marker.optedIn);
       const changed = next.state !== current.state || next.reason !== current.reason;
@@ -207,7 +238,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
       vscode.workspace.onDidChangeConfiguration((event) => { if (COLLECTION_SECTIONS.some((section) => event.affectsConfiguration(section))) void active.refresh(); }),
       vscode.env.onDidChangeTelemetryEnabled(() => { void active.refresh(); }),
       ...(context.secrets?.onDidChange ? [context.secrets.onDidChange((event) => { if (event.key === SECRET_KEY) void active.refresh(); })] : []),
-      { dispose() { clearInterval(collectionTimer); void active.dispose(); } },
+      { dispose() { clearInterval(collectionTimer); clearTimeout(watchTimer); watcher?.close(); void active.dispose(); } },
     );
     await active.refresh();
   }
@@ -242,7 +273,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
     });
     if (value) await api.setDestination({ connectionString: value }, 'user');
   }), vscode.commands.registerCommand('copilotInsights.clearDirectAzureConnection', () => api.setDestination({ connectionString: null }, 'user')));
-  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState, api };
+  return { register, setProject, readProject: async () => projectFromDocument(await readDocument()), collection, windowState: () => windowState, sessionState: () => sessionState, api };
 }
 
 /** Other extensions receive only the versioned API. */
