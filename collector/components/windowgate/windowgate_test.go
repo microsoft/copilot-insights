@@ -85,9 +85,11 @@ func (h *harness) release(t *testing.T) {
 }
 
 type spanSpec struct {
-	trace       byte
-	start       time.Time
-	spanSession string
+	trace        byte
+	start        time.Time
+	spanSession  string
+	conversation string
+	name         string
 }
 
 func traces(resourceSession string, specs ...spanSpec) ptrace.Traces {
@@ -108,6 +110,12 @@ func traces(resourceSession string, specs ...spanSpec) ptrace.Traces {
 		}
 		if spec.spanSession != "" {
 			span.Attributes().PutStr(sessionKey, spec.spanSession)
+		}
+		if spec.conversation != "" {
+			span.Attributes().PutStr(conversationKey, spec.conversation)
+		}
+		if spec.name != "" {
+			span.SetName(spec.name)
 		}
 	}
 	return td
@@ -286,7 +294,7 @@ func TestMetricsAndLogsFollowTheSameRules(t *testing.T) {
 	assert.Equal(t, "contoso.alpha", project.Str())
 
 	h.gate.mu.Lock()
-	h.gate.learn(pcommon.TraceID{3}, "window-a", h.t0)
+	h.gate.learn(pcommon.TraceID{3}, kindWindow, "window-a", h.t0)
 	h.gate.mu.Unlock()
 	ld := plog.NewLogs()
 	records := ld.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()

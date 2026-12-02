@@ -24,6 +24,8 @@ type Config struct {
 	MaxHeldBytes int `mapstructure:"max_held_bytes"`
 	// MaxWindows bounds the number of registered windows.
 	MaxWindows int `mapstructure:"max_windows"`
+	// MaxSessions bounds the number of registered Copilot sessions (the Agent Host's gen_ai.conversation.id).
+	MaxSessions int `mapstructure:"max_sessions"`
 	// MaxTraces bounds the trace-to-window table used for spans without a session.id.
 	MaxTraces int `mapstructure:"max_traces"`
 }
@@ -34,6 +36,7 @@ func createDefaultConfig() *Config {
 		Hold:         30 * time.Second,
 		MaxHeldBytes: 8 << 20,
 		MaxWindows:   1000,
+		MaxSessions:  5000,
 		MaxTraces:    10000,
 	}
 }
@@ -53,8 +56,8 @@ func (c *Config) Validate() error {
 	if c.Hold <= 0 || c.Hold > 10*time.Minute {
 		return errors.New("hold must be between 0 and 10m")
 	}
-	if c.MaxHeldBytes <= 0 || c.MaxWindows <= 0 || c.MaxTraces <= 0 {
-		return errors.New("max_held_bytes, max_windows, and max_traces must be positive")
+	if c.MaxHeldBytes <= 0 || c.MaxWindows <= 0 || c.MaxSessions <= 0 || c.MaxTraces <= 0 {
+		return errors.New("max_held_bytes, max_windows, max_sessions, and max_traces must be positive")
 	}
 	return nil
 }

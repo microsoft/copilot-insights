@@ -22,9 +22,12 @@ import (
 )
 
 const (
+	// sessionKey is the VS Code window id on the window path (Copilot Chat in each window's extension host).
 	sessionKey = "session.id"
-	projectKey = "copilot_insights.project.id"
-	// How long a trace remembers the window that one of its spans named.
+	// conversationKey is the Copilot session id on the session path (the Agent Host, shared by every window).
+	conversationKey = "gen_ai.conversation.id"
+	projectKey      = "copilot_insights.project.id"
+	// How long a trace remembers the window or session that one of its records named.
 	traceMemory = time.Hour
 )
 
@@ -34,13 +37,34 @@ const (
 	signalLogs    = "logs"
 )
 
-// unit is the part of one resource's records that belongs to one window (or, without a session.id, one trace).
+// idKind says which registry an id belongs to.
+type idKind int
+
+const (
+	kindNone idKind = iota
+	kindWindow
+	kindSession
+)
+
+func (k idKind) path() string {
+	switch k {
+	case kindWindow:
+		return "window"
+	case kindSession:
+		return "session"
+	}
+	return "none"
+}
+
+// unit is the part of one resource's records that belongs to one window or session, or, when its records carry
+// neither id, to one trace whose id is resolved later.
 type unit struct {
 	signal  string
 	traces  ptrace.Traces
 	metrics pmetric.Metrics
 	logs    plog.Logs
-	session string
+	kind    idKind
+	id      string
 	traceID pcommon.TraceID
 	arrived time.Time
 	size    int
@@ -59,8 +83,10 @@ func (u *unit) resource() pcommon.Resource {
 }
 
 type traceEntry struct {
-	session string
-	expires time.Time
+	kind      idKind
+	id        string
+	ambiguous bool
+	expires   time.Time
 }
 
 type gate struct {
@@ -74,7 +100,7 @@ type gate struct {
 	held      map[string][]*unit
 	heldBytes map[string]int
 	heldCount int64
-	sessions  map[pcommon.TraceID]traceEntry
+	traces    map[pcommon.TraceID]traceEntry
 
 	nextTraces  consumer.Traces
 	nextMetrics consumer.Metrics
@@ -87,10 +113,11 @@ type gate struct {
 	done     chan struct{}
 	wakeCh   chan struct{}
 
-	released     atomic.Int64
-	gated        atomic.Int64
-	lastRecordAt atomic.Int64
-	records      metric.Int64Counter
+	released            atomic.Int64
+	gated               atomic.Int64
+	lastRecordAt        atomic.Int64
+	lastSessionRecordAt atomic.Int64
+	records             metric.Int64Counter
 }
 
 var (
@@ -107,16 +134,16 @@ func acquire(set processor.Settings, cfg *Config) (*gate, error) {
 	}
 	counter, err := set.MeterProvider.Meter("github.com/microsoft/copilot-insights/collector/components/windowgate").Int64Counter(
 		"otelcol_windowgate_records", metric.WithUnit("{records}"),
-		metric.WithDescription("Records seen by the window gate, by signal and outcome (passed, held, released, dropped)."))
+		metric.WithDescription("Records seen by the window gate, by signal, path (window, session, none), and outcome (passed, held, released, dropped)."))
 	if err != nil {
 		return nil, err
 	}
 	g := &gate{
 		cfg: cfg, logger: set.Logger, now: time.Now, version: set.BuildInfo.Version,
-		held: map[string][]*unit{}, heldBytes: map[string]int{}, sessions: map[pcommon.TraceID]traceEntry{},
+		held: map[string][]*unit{}, heldBytes: map[string]int{}, traces: map[pcommon.TraceID]traceEntry{},
 		wakeCh: make(chan struct{}, 1), records: counter,
 	}
-	g.registry = newRegistry(cfg.MaxWindows, func() time.Time { return g.now() })
+	g.registry = newRegistry(cfg.MaxWindows, cfg.MaxSessions, func() time.Time { return g.now() })
 	gates[cfg] = g
 	return g, nil
 }
@@ -132,9 +159,10 @@ func (g *gate) wake() {
 	}
 }
 
-func (g *gate) count(signal, outcome string, n int) {
+func (g *gate) count(u *unit, outcome string, n int) {
 	if n > 0 {
-		g.records.Add(context.Background(), int64(n), metric.WithAttributes(attribute.String("signal", signal), attribute.String("outcome", outcome)))
+		g.records.Add(context.Background(), int64(n), metric.WithAttributes(attribute.String("signal", u.signal),
+			attribute.String("path", u.kind.path()), attribute.String("outcome", outcome)))
 	}
 }
 
@@ -212,36 +240,45 @@ func (g *gate) status() Status {
 	g.mu.Lock()
 	held := g.heldCount
 	g.mu.Unlock()
-	return Status{Version: g.version, Windows: g.registry.count(), Held: held, Released: g.released.Load(), Gated: g.gated.Load(), LastRecordAt: g.lastRecordAt.Load()}
+	windows, sessions := g.registry.counts()
+	return Status{Version: g.version, Windows: windows, Sessions: sessions, Held: held, Released: g.released.Load(), Gated: g.gated.Load(),
+		LastRecordAt: g.lastRecordAt.Load(), LastSessionRecordAt: g.lastSessionRecordAt.Load()}
 }
 
-// learn remembers which window each trace belongs to, from resource or span session.id values.
-func (g *gate) learn(traceID pcommon.TraceID, session string, now time.Time) {
-	if traceID.IsEmpty() || session == "" {
+// learn remembers which window or session a trace belongs to. A window id wins over a session id; two different ids
+// of the same kind make the trace ambiguous, so records that only borrow its id are dropped. The caller holds g.mu.
+func (g *gate) learn(traceID pcommon.TraceID, kind idKind, id string, now time.Time) {
+	if traceID.IsEmpty() || id == "" || kind == kindNone {
 		return
 	}
-	if _, ok := g.sessions[traceID]; !ok && len(g.sessions) >= g.cfg.MaxTraces {
-		for id, entry := range g.sessions {
-			if !now.Before(entry.expires) {
-				delete(g.sessions, id)
+	entry, ok := g.traces[traceID]
+	if ok && now.Before(entry.expires) {
+		switch {
+		case entry.kind == kind && entry.id == id:
+		case kind == kindWindow && entry.kind == kindSession:
+			entry = traceEntry{kind: kind, id: id}
+		case kind == kindSession && entry.kind == kindWindow:
+		default:
+			entry.ambiguous = true
+		}
+		entry.expires = now.Add(traceMemory)
+		g.traces[traceID] = entry
+		return
+	}
+	if len(g.traces) >= g.cfg.MaxTraces {
+		for key, existing := range g.traces {
+			if !now.Before(existing.expires) {
+				delete(g.traces, key)
 			}
 		}
-		for id := range g.sessions {
-			if len(g.sessions) < g.cfg.MaxTraces*9/10 {
+		for key := range g.traces {
+			if len(g.traces) < g.cfg.MaxTraces*9/10 {
 				break
 			}
-			delete(g.sessions, id)
+			delete(g.traces, key)
 		}
 	}
-	g.sessions[traceID] = traceEntry{session: session, expires: now.Add(traceMemory)}
-}
-
-func (g *gate) traceSession(traceID pcommon.TraceID, now time.Time) string {
-	entry, ok := g.sessions[traceID]
-	if !ok || !now.Before(entry.expires) {
-		return ""
-	}
-	return entry.session
+	g.traces[traceID] = traceEntry{kind: kind, id: id, expires: now.Add(traceMemory)}
 }
 
 type outcome int
@@ -252,38 +289,64 @@ const (
 	drop
 )
 
-// decide routes one unit. The caller holds g.mu. A passing unit is filtered and stamped with its project.
+// decide routes one unit. The caller holds g.mu. A passing unit is filtered and stamped with its project; a session
+// claimed by a window also gets that window's id as its resource session.id.
 func (g *gate) decide(u *unit, now time.Time) outcome {
-	if u.session == "" && !u.traceID.IsEmpty() {
-		if session := g.traceSession(u.traceID, now); session != "" {
-			u.session = session
-			u.resource().Attributes().PutStr(sessionKey, session)
+	if u.kind == kindNone && !u.traceID.IsEmpty() {
+		if entry, ok := g.traces[u.traceID]; ok && now.Before(entry.expires) {
+			if entry.ambiguous {
+				return drop
+			}
+			u.kind, u.id = entry.kind, entry.id
 		}
 	}
-	if u.session == "" {
+	var project, windowID string
+	var start time.Time
+	switch u.kind {
+	case kindNone:
 		if u.signal == signalMetrics || u.traceID.IsEmpty() {
 			return drop
 		}
 		return g.holdOrExpire(u, now)
+	case kindWindow:
+		w, ok := g.registry.lookup(u.id)
+		if !ok {
+			return g.holdOrExpire(u, now)
+		}
+		project, start = w.project, w.start
+	case kindSession:
+		g.lastSessionRecordAt.Store(now.UnixMilli())
+		s, ok := g.registry.lookupSession(u.id)
+		if !ok {
+			return g.holdOrExpire(u, now)
+		}
+		project, start, windowID = s.project, s.start, s.windowID
 	}
-	w, ok := g.registry.lookup(u.session)
-	if !ok {
-		return g.holdOrExpire(u, now)
-	}
-	if w.project == "" {
+	if project == "" {
 		return drop
 	}
-	removed := filterBefore(u, w.start)
+	removed := filterBefore(u, start)
 	g.gated.Add(int64(removed))
-	g.count(u.signal, "dropped", removed)
+	g.count(u, "dropped", removed)
 	u.records -= removed
 	if u.records <= 0 {
 		return drop
 	}
-	if w.project == Unspecified {
-		u.resource().Attributes().Remove(projectKey)
+	attributes := u.resource().Attributes()
+	if project == Unspecified {
+		attributes.Remove(projectKey)
 	} else {
-		u.resource().Attributes().PutStr(projectKey, w.project)
+		attributes.PutStr(projectKey, project)
+	}
+	if u.kind == kindSession {
+		// A conversation id is never written into session.id; only a claiming window's id is.
+		if windowID != "" {
+			attributes.PutStr(sessionKey, windowID)
+		} else {
+			attributes.Remove(sessionKey)
+		}
+	} else {
+		attributes.PutStr(sessionKey, u.id)
 	}
 	return pass
 }
@@ -298,14 +361,14 @@ func (g *gate) holdOrExpire(u *unit, now time.Time) outcome {
 func (g *gate) drop(u *unit) {
 	if u.records > 0 {
 		g.gated.Add(int64(u.records))
-		g.count(u.signal, "dropped", u.records)
+		g.count(u, "dropped", u.records)
 	}
 }
 
 // enqueue adds a held unit, dropping the oldest of that signal beyond the byte budget. The caller holds g.mu.
 func (g *gate) enqueue(u *unit, fresh bool) {
 	if fresh {
-		g.count(u.signal, "held", u.records)
+		g.count(u, "held", u.records)
 	}
 	g.held[u.signal] = append(g.held[u.signal], u)
 	g.heldBytes[u.signal] += u.size
@@ -352,7 +415,7 @@ func (g *gate) emit(ctx context.Context, b batch) error {
 	return errors.Join(errs...)
 }
 
-// admit routes freshly received units and re-checks held units of the same signal, then emits what passes.
+// admit routes freshly received units, then emits what passes.
 func (g *gate) admit(ctx context.Context, units []*unit) error {
 	now := g.now()
 	g.lastRecordAt.Store(now.UnixMilli())
@@ -361,7 +424,7 @@ func (g *gate) admit(ctx context.Context, units []*unit) error {
 	for _, u := range units {
 		switch g.decide(u, now) {
 		case pass:
-			g.count(u.signal, "passed", u.records)
+			g.count(u, "passed", u.records)
 			out.add(u)
 		case hold:
 			g.enqueue(u, true)
@@ -384,7 +447,7 @@ func (g *gate) releaseHeld(ctx context.Context) error {
 			switch g.decide(u, now) {
 			case pass:
 				g.released.Add(int64(u.records))
-				g.count(u.signal, "released", u.records)
+				g.count(u, "released", u.records)
 				out.add(u)
 			case hold:
 				g.enqueue(u, false)
@@ -397,11 +460,38 @@ func (g *gate) releaseHeld(ctx context.Context) error {
 	return g.emit(ctx, out)
 }
 
-func sessionOf(attributes pcommon.Map) string {
-	if value, ok := attributes.Get(sessionKey); ok && value.Type() == pcommon.ValueTypeStr {
+func stringOf(attributes pcommon.Map, key string) string {
+	if value, ok := attributes.Get(key); ok && value.Type() == pcommon.ValueTypeStr {
 		return value.Str()
 	}
 	return ""
+}
+
+func sessionOf(attributes pcommon.Map) string { return stringOf(attributes, sessionKey) }
+
+// ownID is the window or session a record names itself: a session.id first, else a gen_ai.conversation.id.
+func ownID(attributes pcommon.Map) (idKind, string) {
+	if id := stringOf(attributes, sessionKey); id != "" {
+		return kindWindow, id
+	}
+	if id := stringOf(attributes, conversationKey); id != "" {
+		return kindSession, id
+	}
+	return kindNone, ""
+}
+
+// groupKey splits the records of a resource without a session.id: by their own id, or by trace when they have none.
+type groupKey struct {
+	kind  idKind
+	id    string
+	trace pcommon.TraceID
+}
+
+func keyFor(kind idKind, id string, traceID pcommon.TraceID) groupKey {
+	if kind == kindNone {
+		return groupKey{trace: traceID}
+	}
+	return groupKey{kind: kind, id: id}
 }
 
 var (
@@ -414,18 +504,19 @@ func (g *gate) consumeTraces(ctx context.Context, td ptrace.Traces) error {
 	now := g.now()
 	var units []*unit
 	g.mu.Lock()
+	// Remember each trace's window or session first, so records of the same trace in this batch can use it.
 	for i := 0; i < td.ResourceSpans().Len(); i++ {
 		rs := td.ResourceSpans().At(i)
 		resourceSession := sessionOf(rs.Resource().Attributes())
-		// Remember windows first, so spans of the same trace in this batch can use them.
 		for j := 0; j < rs.ScopeSpans().Len(); j++ {
 			spans := rs.ScopeSpans().At(j).Spans()
 			for k := 0; k < spans.Len(); k++ {
-				session := resourceSession
-				if session == "" {
-					session = sessionOf(spans.At(k).Attributes())
+				if resourceSession != "" {
+					g.learn(spans.At(k).TraceID(), kindWindow, resourceSession, now)
+					continue
 				}
-				g.learn(spans.At(k).TraceID(), session, now)
+				kind, id := ownID(spans.At(k).Attributes())
+				g.learn(spans.At(k).TraceID(), kind, id, now)
 			}
 		}
 	}
@@ -433,39 +524,43 @@ func (g *gate) consumeTraces(ctx context.Context, td ptrace.Traces) error {
 	for i := 0; i < td.ResourceSpans().Len(); i++ {
 		rs := td.ResourceSpans().At(i)
 		if session := sessionOf(rs.Resource().Attributes()); session != "" {
-			u := &unit{signal: signalTraces, traces: ptrace.NewTraces(), session: session, arrived: now}
+			u := &unit{signal: signalTraces, traces: ptrace.NewTraces(), kind: kindWindow, id: session, arrived: now}
 			rs.CopyTo(u.traces.ResourceSpans().AppendEmpty())
 			u.records, u.size = u.traces.SpanCount(), tracesSizer.TracesSize(u.traces)
 			units = append(units, u)
 			continue
 		}
-		// No window on the resource: split the spans by trace and resolve each trace's window.
-		byTrace := map[pcommon.TraceID]*unit{}
+		// No window on the resource: split the spans by their own window or session, or by trace.
+		groups := map[groupKey]*unit{}
+		var ordered []*unit
 		for j := 0; j < rs.ScopeSpans().Len(); j++ {
 			ss := rs.ScopeSpans().At(j)
-			scopes := map[pcommon.TraceID]ptrace.ScopeSpans{}
+			scopes := map[groupKey]ptrace.ScopeSpans{}
 			for k := 0; k < ss.Spans().Len(); k++ {
 				span := ss.Spans().At(k)
-				u, ok := byTrace[span.TraceID()]
+				kind, id := ownID(span.Attributes())
+				key := keyFor(kind, id, span.TraceID())
+				u, ok := groups[key]
 				if !ok {
-					u = &unit{signal: signalTraces, traces: ptrace.NewTraces(), traceID: span.TraceID(), arrived: now}
+					u = &unit{signal: signalTraces, traces: ptrace.NewTraces(), kind: kind, id: id, traceID: span.TraceID(), arrived: now}
 					rs.Resource().CopyTo(u.traces.ResourceSpans().AppendEmpty().Resource())
 					u.traces.ResourceSpans().At(0).SetSchemaUrl(rs.SchemaUrl())
-					byTrace[span.TraceID()] = u
-					units = append(units, u)
+					groups[key] = u
+					ordered = append(ordered, u)
 				}
-				scope, ok := scopes[span.TraceID()]
+				scope, ok := scopes[key]
 				if !ok {
 					scope = u.traces.ResourceSpans().At(0).ScopeSpans().AppendEmpty()
 					ss.Scope().CopyTo(scope.Scope())
 					scope.SetSchemaUrl(ss.SchemaUrl())
-					scopes[span.TraceID()] = scope
+					scopes[key] = scope
 				}
 				span.CopyTo(scope.Spans().AppendEmpty())
 			}
 		}
-		for _, u := range byTrace {
+		for _, u := range ordered {
 			u.records, u.size = u.traces.SpanCount(), tracesSizer.TracesSize(u.traces)
+			units = append(units, u)
 		}
 	}
 	return g.admit(ctx, units)
@@ -476,7 +571,10 @@ func (g *gate) consumeMetrics(ctx context.Context, md pmetric.Metrics) error {
 	units := make([]*unit, 0, md.ResourceMetrics().Len())
 	for i := 0; i < md.ResourceMetrics().Len(); i++ {
 		rm := md.ResourceMetrics().At(i)
-		u := &unit{signal: signalMetrics, metrics: pmetric.NewMetrics(), session: sessionOf(rm.Resource().Attributes()), arrived: now}
+		u := &unit{signal: signalMetrics, metrics: pmetric.NewMetrics(), arrived: now}
+		if session := sessionOf(rm.Resource().Attributes()); session != "" {
+			u.kind, u.id = kindWindow, session
+		}
 		rm.CopyTo(u.metrics.ResourceMetrics().AppendEmpty())
 		u.records, u.size = u.metrics.DataPointCount(), metricsSizer.MetricsSize(u.metrics)
 		units = append(units, u)
@@ -487,39 +585,58 @@ func (g *gate) consumeMetrics(ctx context.Context, md pmetric.Metrics) error {
 func (g *gate) consumeLogs(ctx context.Context, ld plog.Logs) error {
 	now := g.now()
 	var units []*unit
+	g.mu.Lock()
+	for i := 0; i < ld.ResourceLogs().Len(); i++ {
+		rl := ld.ResourceLogs().At(i)
+		if sessionOf(rl.Resource().Attributes()) != "" {
+			continue
+		}
+		for j := 0; j < rl.ScopeLogs().Len(); j++ {
+			records := rl.ScopeLogs().At(j).LogRecords()
+			for k := 0; k < records.Len(); k++ {
+				kind, id := ownID(records.At(k).Attributes())
+				g.learn(records.At(k).TraceID(), kind, id, now)
+			}
+		}
+	}
+	g.mu.Unlock()
 	for i := 0; i < ld.ResourceLogs().Len(); i++ {
 		rl := ld.ResourceLogs().At(i)
 		if session := sessionOf(rl.Resource().Attributes()); session != "" {
-			u := &unit{signal: signalLogs, logs: plog.NewLogs(), session: session, arrived: now}
+			u := &unit{signal: signalLogs, logs: plog.NewLogs(), kind: kindWindow, id: session, arrived: now}
 			rl.CopyTo(u.logs.ResourceLogs().AppendEmpty())
 			u.records, u.size = u.logs.LogRecordCount(), logsSizer.LogsSize(u.logs)
 			units = append(units, u)
 			continue
 		}
-		byTrace := map[pcommon.TraceID]*unit{}
+		groups := map[groupKey]*unit{}
+		var ordered []*unit
 		for j := 0; j < rl.ScopeLogs().Len(); j++ {
 			sl := rl.ScopeLogs().At(j)
-			scopes := map[pcommon.TraceID]plog.ScopeLogs{}
+			scopes := map[groupKey]plog.ScopeLogs{}
 			for k := 0; k < sl.LogRecords().Len(); k++ {
 				record := sl.LogRecords().At(k)
-				u, ok := byTrace[record.TraceID()]
+				kind, id := ownID(record.Attributes())
+				key := keyFor(kind, id, record.TraceID())
+				u, ok := groups[key]
 				if !ok {
-					u = &unit{signal: signalLogs, logs: plog.NewLogs(), traceID: record.TraceID(), arrived: now}
+					u = &unit{signal: signalLogs, logs: plog.NewLogs(), kind: kind, id: id, traceID: record.TraceID(), arrived: now}
 					rl.Resource().CopyTo(u.logs.ResourceLogs().AppendEmpty().Resource())
-					byTrace[record.TraceID()] = u
-					units = append(units, u)
+					groups[key] = u
+					ordered = append(ordered, u)
 				}
-				scope, ok := scopes[record.TraceID()]
+				scope, ok := scopes[key]
 				if !ok {
 					scope = u.logs.ResourceLogs().At(0).ScopeLogs().AppendEmpty()
 					sl.Scope().CopyTo(scope.Scope())
-					scopes[record.TraceID()] = scope
+					scopes[key] = scope
 				}
 				record.CopyTo(scope.LogRecords().AppendEmpty())
 			}
 		}
-		for _, u := range byTrace {
+		for _, u := range ordered {
 			u.records, u.size = u.logs.LogRecordCount(), logsSizer.LogsSize(u.logs)
+			units = append(units, u)
 		}
 	}
 	return g.admit(ctx, units)
