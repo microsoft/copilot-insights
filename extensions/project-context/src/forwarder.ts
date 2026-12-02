@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FORWARDER_BUILD } from './forwarder-build.ts';
-import type { Fetcher } from './context.ts';
+import { trimEnd, type Fetcher } from './context.ts';
 
 export const HEALTH_PORT = 13134;
 export const CONTROL_PORT = 4320;
@@ -57,7 +57,7 @@ export function downloadBase(value: string | undefined): string {
   if (!(url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) || url.username || url.password || url.search || url.hash) {
     throw new Error('The forwarder download URL must be HTTPS without credentials, a query, or a fragment.');
   }
-  return url.href.replace(/\/+$/, '');
+  return trimEnd(url.href);
 }
 
 export async function healthy(fetcher: Fetcher, port = HEALTH_PORT): Promise<boolean> {

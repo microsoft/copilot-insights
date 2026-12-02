@@ -37,6 +37,10 @@ test('a session is claimed only by the window whose first folder contains its cw
   assert.equal(claims('/work/Alpha', '/work/alpha', 'linux'), false);
   assert.equal(claims('/work/Alpha/src', '/work/alpha', 'darwin'), true);
   assert.equal(claims('/work/alpha', undefined, 'linux'), false);
+  const started = Date.now();
+  assert.equal(claims(`/work/alpha/${'/'.repeat(200_000)}x`, '/work/alpha', 'linux'), true);
+  assert.equal(claims(`/work/${'/'.repeat(200_000)}`, '/work/alpha', 'linux'), false);
+  assert.ok(Date.now() - started < 1000, 'Long runs of separators are handled in linear time.');
 });
 
 interface Fixture { root: string; state: string; folder: string; opened: string[]; fs: SessionFs; birth: Map<string, number> }

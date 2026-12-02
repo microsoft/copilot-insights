@@ -15,6 +15,13 @@ export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 export const PROJECT_PATH = '.copilot-insights/project.json';
 export const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+/** Removes trailing characters in `characters` in linear time (a `[...]+$` regular expression can backtrack). */
+export function trimEnd(value: string, characters = '/'): string {
+  let end = value.length;
+  while (end > 0 && characters.includes(value[end - 1])) end--;
+  return value.slice(0, end);
+}
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 /** Reserved project value: the window opts in to collection without a specific project. */

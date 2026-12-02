@@ -1,6 +1,7 @@
 // Collection lifecycle: turns Copilot's OpenTelemetry export on and off safely, like scripts/setup-client.ps1.
 // Fills only unset keys at user scope, remembers exactly what it wrote, and never overwrites a user's own setup.
 import type { ConfigurationTarget, WorkspaceConfiguration } from 'vscode';
+import { trimEnd } from './context.ts';
 
 export const OTEL_SECTION = 'github.copilot.chat.otel';
 export const WRITTEN_KEY = 'copilotInsights.lifecycle.written';
@@ -65,7 +66,7 @@ export function desiredSettings(port: number): Record<string, unknown> {
 }
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
-const sameEndpoint = (left: unknown, right: string) => typeof left === 'string' && left.replace(/\/+$/, '') === right.replace(/\/+$/, '');
+const sameEndpoint = (left: unknown, right: string) => typeof left === 'string' && trimEnd(left) === trimEnd(right);
 
 /**
  * Environment variables that would redirect or change Copilot's export in this window. Copilot Chat itself sets

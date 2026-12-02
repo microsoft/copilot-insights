@@ -7,7 +7,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { CONTROL_PORT } from './forwarder.ts';
-import { PROJECT_PATH, UNSPECIFIED, identifier, markerFromDocument, type Fetcher, type Marker } from './context.ts';
+import { PROJECT_PATH, UNSPECIFIED, identifier, markerFromDocument, trimEnd, type Fetcher, type Marker } from './context.ts';
 import { machineSetting } from './lifecycle.ts';
 
 export const WORKSPACE_FILE = 'workspace.yaml';
@@ -113,7 +113,7 @@ export async function resolveMarker(cwd: string, fs: SessionFs): Promise<Resolve
 export function claims(cwd: string, folder: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
   if (!folder) return false;
   const fold = (value: string) => {
-    const resolved = path.resolve(value).replace(/[\\/]+$/, '');
+    const resolved = trimEnd(path.resolve(value), '/\\') || path.sep;
     return platform === 'win32' || platform === 'darwin' ? resolved.toLowerCase() : resolved;
   };
   const child = fold(cwd);
