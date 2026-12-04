@@ -309,7 +309,7 @@ There is no automatic startup configured for the native fallback. Stopping its s
 
 ## Agent Host (Copilot harness) qualification
 
-**Status: not yet qualified here.** Current VS Code runs chats in the Agent Host. A prototype run on VS Code 1.148 (built-in Copilot Chat 0.76.0, Agent Host runtime `github-copilot` 1.0.114) reported the following; the [`agenthost` fixture](../fixtures/copilot-otlp/agenthost-1.0.0-copilot.expect.json) is synthetic and shaped after it, and a sanitized native recording should replace or extend it:
+**Status: not yet qualified here.** Current VS Code runs chats in the Agent Host. A local run on VS Code 1.148 (built-in Copilot Chat 0.76.0, Agent Host runtime `github-copilot` 1.0.114) reported the following; the [`agenthost` fixture](../fixtures/copilot-otlp/agenthost-1.0.0-copilot.expect.json) is synthetic and shaped after it, and a sanitized native recording should replace or extend it:
 
 - Export needs `chat.agentHost.otel.*` (`enabled`, `exporterType`, `otlpEndpoint`, `captureContent`, `captureIdentity`); `github.copilot.chat.otel.*` does not apply. The Agent Host reads them only when VS Code starts. On VS Code 1.148 `captureIdentity` is policy-only, and writing it at user scope throws; the companion skips it and reports `setting-skipped`.
 - The resource is `service.name = github-copilot`, `service.namespace = vscode.agent-host`, with no `session.id`. `invoke_agent`, `chat`, and `execute_tool` spans carry `gen_ai.conversation.id`; about 91% of spans carried it directly or through their trace; the rest were timing spans.

@@ -6,7 +6,7 @@ When you turn it on (`copilotInsights.collection.enabled`), it can also [manage 
 
 ## Install
 
-Install the VSIX attached to each [release](https://github.com/microsoft/copilot-insights/releases) (`code --install-extension copilot-insights-project-<version>.vsix`) after checking its `.sha256` file; see [installing the companion](../../docs/client-setup.md#install-the-companion). Republish it unchanged in a private marketplace. `./scripts/package-companion.ps1` builds the same package from a checkout.
+Install the VSIX attached to each [release](https://github.com/microsoft/copilot-insights/releases) (`code --install-extension copilot-insights-project-<version>.vsix`) after checking its `.sha256` file; see [installing the companion](../../docs/client-setup.md#install-the-companion). Redistribute it only unchanged. `./scripts/package-companion.ps1` builds the same package from a checkout.
 
 ## Develop
 

@@ -51,7 +51,7 @@ jobs:
 
           It runs the collector, the insights portal, and the admin MCP server; \`COPILOT_INSIGHTS_ROLE\` (\`all\`, \`collector\`, or \`portal\`) selects what a container runs. To use it with the Azure template, import it into the deployment's registry; see [Deploy from your checkout](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/infrastructure.md#deploy-from-your-checkout).
 
-          The project companion (\`copilot-insights-project-$version.vsix\`) and the desktop forwarder (\`otelcol-ci-<target>\`) are attached with SHA-256 files and an SBOM. Republish the VSIX unchanged; see [client setup](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/client-setup.md#install-the-companion).
+          The project companion (\`copilot-insights-project-$version.vsix\`) and the desktop forwarder (\`otelcol-ci-<target>\`) are attached with SHA-256 files and an SBOM. Distribute the VSIX unchanged; see [client setup](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/client-setup.md#install-the-companion).
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes --notes-file notes.md
 
