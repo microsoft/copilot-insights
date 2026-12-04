@@ -2,6 +2,7 @@
 import type { Status } from './status.ts';
 import { identifier } from './context.ts';
 import { machineSetting, type Memento } from './lifecycle.ts';
+import { WRITER_KEY as DESTINATION_WRITER_KEY, ingestionHost, setConnectionString, type Secrets } from './destination.ts';
 
 export const WRITERS_KEY = 'copilotInsights.api.writers';
 
@@ -9,31 +10,37 @@ export interface Disposable { dispose(): unknown }
 export type Event<T> = (listener: (value: T) => unknown) => Disposable;
 
 /** A change requested by another extension. `null` clears a value that the same writer set. */
-export interface CollectionChange { enabled?: boolean | null; optOut?: boolean | null }
-export type SetResult = 'applied' | 'policy' | 'user-set';
+export interface CollectionChange { enabled?: boolean | null; optOut?: boolean | null; scope?: 'projectWindows' | 'allWindows' | null }
+/**
+ * 'unsupported': a value this build does not understand; 'invalid': a malformed value (such as a connection string
+ * that is not HTTPS). In both cases nothing was written.
+ */
+export type SetResult = 'applied' | 'policy' | 'user-set' | 'unsupported' | 'invalid';
 
 export interface CopilotInsightsApi {
   readonly apiVersion: 1;
   getStatus(): Status;
   readonly onDidChangeStatus: Event<void>;
   /**
-   * Writes copilotInsights.collection.enabled/optOut at user scope on behalf of `writer` (an identifier such as an
-   * extension ID). Returns 'policy' when a policy or managed value controls the setting, 'user-set' when the user set
-   * the value directly (it is left alone), and 'applied' otherwise.
+   * Writes copilotInsights.collection.enabled/optOut/scope at user scope on behalf of `writer` (an identifier such as
+   * an extension ID). Returns 'policy' when a policy or managed value controls the setting, 'user-set' when the user set
+   * the value directly (it is left alone), 'unsupported' for a value this build does not understand (nothing is
+   * written), and 'applied' otherwise. A caller that must collect only project windows sets `scope` first and enables
+   * collection only when that returned 'applied'.
    */
   setCollection(change: CollectionChange, writer: string): Promise<SetResult>;
   /**
-   * Selects the direct Azure Monitor profile (copilotInsights.forwarder.profile = directAzure, with the same writer and
-   * policy rules as setCollection) and stores the connection string in SecretStorage on behalf of `writer`. With
-   * `connectionString: null`, clears the connection string and the profile value this writer set. The first time a
-   * writer sets a destination, or when a different writer or host replaces it, the user is notified with the writer
-   * and the ingestion host. A profile the user or a policy chose is left alone ('user-set' or 'policy') and the
-   * connection string is then not stored. Throws for a malformed or non-HTTPS connection string.
+   * Selects the direct Azure Monitor profile (copilotInsights.forwarder.profile = directAzure) and, when given,
+   * copilotInsights.directAzure.organizationId, with the same writer and policy rules as setCollection, and stores the
+   * connection string in SecretStorage on behalf of `writer` only when both were applied. With `connectionString: null`,
+   * releases the connection string, the profile, and the organization this writer set. The first time a writer sets a
+   * destination, or when a different writer or host replaces it, the user is notified with the writer and the
+   * ingestion host. A malformed or non-HTTPS connection string, or a malformed organization ID, returns 'invalid'.
    */
   setDestination(destination: DestinationChange, writer: string): Promise<SetResult>;
 }
 
-export interface DestinationChange { profile: 'directAzure'; connectionString: string | null }
+export interface DestinationChange { profile: 'directAzure'; connectionString: string | null; organizationId?: string }
 
 export class Emitter {
   private readonly listeners = new Set<(value: void) => unknown>();
@@ -84,27 +91,57 @@ export async function setOwned(configuration: () => Configuration, records: Reco
 
 export const combine = (outcomes: SetResult[]): SetResult => outcomes.includes('policy') ? 'policy' : outcomes.includes('user-set') ? 'user-set' : 'applied';
 
-const KEYS = { enabled: 'collection.enabled', optOut: 'collection.optOut' } as const;
+const nullableBoolean = (value: unknown) => value === null || typeof value === 'boolean';
+const KEYS = {
+  enabled: { key: 'collection.enabled', valid: nullableBoolean },
+  optOut: { key: 'collection.optOut', valid: nullableBoolean },
+  scope: { key: 'collection.scope', valid: (value: unknown) => value === null || value === 'projectWindows' || value === 'allWindows' },
+} as const;
+
+const readRecords = (memento: Memento) => ({ ...(memento.get<Record<string, WriterRecord>>(WRITERS_KEY) ?? {}) });
+const saveRecords = (memento: Memento, records: Record<string, WriterRecord>) => memento.update(WRITERS_KEY, Object.keys(records).length ? records : undefined);
 
 export async function setCollection(configuration: () => Configuration, memento: Memento, target: Target,
   change: CollectionChange, writer: string): Promise<SetResult> {
   if (!identifier.test(writer)) throw new Error('The writer must be an identifier such as an extension ID.');
-  const records = { ...(memento.get<Record<string, WriterRecord>>(WRITERS_KEY) ?? {}) };
+  const names = (Object.keys(KEYS) as (keyof typeof KEYS)[]).filter((name) => name in change && change[name] !== undefined);
+  // Every value is checked before anything is written.
+  if (names.some((name) => !KEYS[name].valid(change[name]))) return 'unsupported';
+  const records = readRecords(memento);
   const outcomes: SetResult[] = [];
-  for (const name of Object.keys(KEYS) as (keyof typeof KEYS)[]) {
-    if (!(name in change) || change[name] === undefined) continue;
-    outcomes.push(await setOwned(configuration, records, target, KEYS[name], change[name], writer));
-  }
-  await memento.update(WRITERS_KEY, Object.keys(records).length ? records : undefined);
+  for (const name of names) outcomes.push(await setOwned(configuration, records, target, KEYS[name].key, change[name], writer));
+  await saveRecords(memento, records);
   return combine(outcomes);
 }
 
-/** Selects (or with a null connection string, releases) the directAzure profile for `writer`. */
-export async function selectProfile(configuration: () => Configuration, memento: Memento, target: Target, select: boolean,
-  writer: string): Promise<SetResult> {
+export interface DestinationDeps {
+  configuration: () => Configuration;
+  memento: Memento;
+  target: Target;
+  secrets: Secrets;
+  notify(message: string): void;
+}
+
+/** Selects (or with a null connection string, releases) the direct profile, organization, and connection string for `writer`. */
+export async function setDestination(deps: DestinationDeps, destination: DestinationChange, writer: string): Promise<SetResult> {
   if (!identifier.test(writer)) throw new Error('The writer must be an identifier such as an extension ID.');
-  const records = { ...(memento.get<Record<string, WriterRecord>>(WRITERS_KEY) ?? {}) };
-  const result = await setOwned(configuration, records, target, 'forwarder.profile', select ? 'directAzure' : null, writer);
-  await memento.update(WRITERS_KEY, Object.keys(records).length ? records : undefined);
+  if (destination?.profile !== 'directAzure') return 'unsupported';
+  const { connectionString, organizationId } = destination;
+  if (connectionString !== null && (typeof connectionString !== 'string' || !ingestionHost(connectionString))) return 'invalid';
+  if (organizationId !== undefined && (typeof organizationId !== 'string' || !identifier.test(organizationId))) return 'invalid';
+  const { configuration, memento, target } = deps;
+  const records = readRecords(memento);
+  if (connectionString === null) {
+    const outcomes = [await setOwned(configuration, records, target, 'forwarder.profile', null, writer)];
+    if (records['directAzure.organizationId']?.writer === writer) outcomes.push(await setOwned(configuration, records, target, 'directAzure.organizationId', null, writer));
+    await saveRecords(memento, records);
+    if (memento.get<{ writer: string }>(DESTINATION_WRITER_KEY)?.writer === writer) await setConnectionString(deps.secrets, memento, null, writer, deps.notify);
+    return combine(outcomes);
+  }
+  const outcomes = [await setOwned(configuration, records, target, 'forwarder.profile', 'directAzure', writer)];
+  if (organizationId !== undefined && outcomes[0] === 'applied') outcomes.push(await setOwned(configuration, records, target, 'directAzure.organizationId', organizationId, writer));
+  await saveRecords(memento, records);
+  const result = combine(outcomes);
+  if (result === 'applied') await setConnectionString(deps.secrets, memento, connectionString, writer, deps.notify);
   return result;
 }

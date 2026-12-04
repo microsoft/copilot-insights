@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { SECRET_KEY, WRITER_KEY, directAzureDestination, ingestionHost, setConnectionString } from '../destination.ts';
+import { setDestination } from '../api.ts';
 import { activateWithApi } from '../extension.ts';
 
 const extensionRoot = join(__dirname, '..', '..');
@@ -88,7 +89,8 @@ test('setDestination selects the direct profile and stores the connection string
   }, async () => Response.json({ sessionId: 'native-window', status: 'unattributed' }), { homedir: storage });
   const host = extension.api;
 
-  await assert.rejects(host.setDestination({ profile: 'directAzure', connectionString: 'InstrumentationKey=bad' }, 'example.host-extension'), /InstrumentationKey/);
+  assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: 'InstrumentationKey=bad' }, 'example.host-extension'), 'invalid');
+  assert.deepEqual(['forwarder.profile' in user, store.data.size], [false, 0], 'A malformed connection string writes nothing.');
   assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: secret }, 'example.host-extension'), 'applied');
   assert.deepEqual([user['forwarder.profile'], store.data.get(SECRET_KEY)], ['directAzure', secret]);
   assert.match(notes.join('\n'), /ingest\.example\.invalid, as set by example\.host-extension/);
@@ -106,6 +108,31 @@ test('setDestination selects the direct profile and stores the connection string
   policy = { 'forwarder.profile': 'upstream' };
   assert.equal(await host.setDestination({ profile: 'directAzure', connectionString: secret }, 'example.host-extension'), 'policy');
   assert.equal(store.data.has(SECRET_KEY), false);
+});
+
+test('setDestination sets the organization with the profile, stores the connection string only when both apply, and releases both', async () => {
+  const user: Record<string, unknown> = {};
+  const configuration = () => ({
+    inspect: (key: string) => ({ defaultValue: key === 'forwarder.profile' ? 'upstream' : '', globalValue: user[key] }),
+    get: (key: string) => user[key] ?? (key === 'forwarder.profile' ? 'upstream' : ''),
+    update: async (key: string, value: unknown) => { if (value === undefined) delete user[key]; else user[key] = value; },
+  }) as any;
+  const store = secrets();
+  const deps = { configuration, memento: memento(), target: 1 as any, secrets: store, notify: () => {} };
+  const writer = 'example.host-extension';
+
+  assert.equal(await setDestination(deps, { profile: 'directAzure', connectionString: secret, organizationId: 'has space' }, writer), 'invalid');
+  assert.deepEqual([Object.keys(user), store.data.size], [[], 0], 'A malformed organization writes nothing.');
+  assert.equal(await setDestination(deps, { profile: 'directAzure', connectionString: secret, organizationId: 'contoso' }, writer), 'applied');
+  assert.deepEqual([user['forwarder.profile'], user['directAzure.organizationId'], store.data.get(SECRET_KEY)], ['directAzure', 'contoso', secret]);
+  assert.equal(await setDestination(deps, { profile: 'directAzure', connectionString: null }, writer), 'applied');
+  assert.deepEqual([Object.keys(user), store.data.size], [[], 0], 'Releasing the destination releases the organization this writer set.');
+
+  user['directAzure.organizationId'] = 'fabrikam';
+  assert.equal(await setDestination(deps, { profile: 'directAzure', connectionString: secret, organizationId: 'contoso' }, writer), 'user-set');
+  assert.deepEqual([user['directAzure.organizationId'], store.data.size], ['fabrikam', 0], 'No connection string is stored for an organization the user chose.');
+  assert.equal(await setDestination(deps, { profile: 'directAzure', connectionString: null }, writer), 'applied');
+  assert.equal(user['directAzure.organizationId'], 'fabrikam', 'and releasing leaves the user\'s organization alone.');
 });
 
 async function filesUnder(directory: string): Promise<string[]> {

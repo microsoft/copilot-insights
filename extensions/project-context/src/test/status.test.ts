@@ -128,6 +128,17 @@ test('another extension changes collection only for values it set, never the use
   assert.equal(await setCollection(managed.get, memento(), 1 as any, { optOut: false, enabled: true }, 'example.host-extension'), 'policy');
   assert.equal(managed.values.has('collection.optOut'), false);
   await assert.rejects(setCollection(store.get, state, 1 as any, { enabled: true }, 'not an id'), /identifier/);
+
+  assert.equal(await setCollection(store.get, state, 1 as any, { scope: 'projectWindows' }, 'example.host-extension'), 'applied');
+  assert.equal(store.values.get('collection.scope'), 'projectWindows');
+  assert.equal(await setCollection(store.get, state, 1 as any, { scope: null }, 'example.host-extension'), 'applied');
+  assert.equal(store.values.has('collection.scope'), false, 'The writer clears the scope it set.');
+  store.values.set('collection.scope', 'allWindows');
+  assert.equal(await setCollection(store.get, state, 1 as any, { scope: 'projectWindows' }, 'example.host-extension'), 'user-set', 'A user\'s allWindows stays.');
+  assert.equal(store.values.get('collection.scope'), 'allWindows');
+  store.values.delete('collection.scope');
+  assert.equal(await setCollection(store.get, state, 1 as any, { scope: 'someWindows' as any, enabled: true }, 'example.host-extension'), 'unsupported');
+  assert.deepEqual([store.values.has('collection.scope'), store.values.has('collection.enabled')], [false, false], 'An unknown value writes nothing at all.');
 });
 
 test('with collection enabled the companion reports its status, sends a heartbeat, and exposes only the versioned API', async (t) => {
