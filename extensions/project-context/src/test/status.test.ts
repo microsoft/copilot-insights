@@ -127,7 +127,7 @@ test('another extension changes collection only for values it set, never the use
   const managed = configuration({}, { 'collection.optOut': true });
   assert.equal(await setCollection(managed.get, memento(), 1 as any, { optOut: false, enabled: true }, 'example.host-extension'), 'policy');
   assert.equal(managed.values.has('collection.optOut'), false);
-  await assert.rejects(setCollection(store.get, state, 1 as any, { enabled: true }, 'not an id'), /identifier/);
+  assert.equal(await setCollection(store.get, state, 1 as any, { enabled: true }, 'not an id'), 'invalid', 'A writer that is not an identifier is refused, not thrown.');
 
   assert.equal(await setCollection(store.get, state, 1 as any, { scope: 'projectWindows' }, 'example.host-extension'), 'applied');
   assert.equal(store.values.get('collection.scope'), 'projectWindows');
@@ -156,11 +156,13 @@ test('with collection enabled the companion reports its status, sends a heartbea
   const disposable = () => ({ dispose() {} });
   const commands = new Map<string, (...args: any[]) => unknown>();
   const messages: string[] = [];
+  const logged: string[] = [];
   const api: any = {
     env: { sessionId: 'native-window', isTelemetryEnabled: true, onDidChangeTelemetryEnabled: disposable },
     ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Left: 1 },
     Uri: { joinPath: (base: string, ...parts: string[]) => [base, ...parts].join('/') },
-    window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), showInformationMessage: async (message: string) => { messages.push(message); return undefined; }, showWarningMessage: async () => undefined },
+    window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), showInformationMessage: async (message: string) => { messages.push(message); return undefined; }, showWarningMessage: async () => undefined,
+      createOutputChannel: () => ({ appendLine: (line: string) => { logged.push(line); }, dispose() {} }) },
     commands: { registerCommand: (name: string, callback: (...args: any[]) => unknown) => { commands.set(name, callback); return disposable(); }, executeCommand: async () => {} },
     workspace: {
       workspaceFolders: undefined, onDidChangeConfiguration: disposable, onDidChangeWorkspaceFolders: disposable,
@@ -191,7 +193,8 @@ test('with collection enabled the companion reports its status, sends a heartbea
   assert.ok(beat, 'A heartbeat is sent through the forwarder.');
   assert.deepEqual(beat.body.resourceLogs[0].scopeLogs[0].logRecords[0].attributes.map(({ key, value }: any) => `${key}=${value.stringValue}`),
     ['event.name=copilot_insights.heartbeat', 'state=active', 'companion.version=9.9.9']);
-  assert.deepEqual(Object.keys(extension.api).sort(), ['apiVersion', 'getStatus', 'onDidChangeStatus', 'setCollection', 'setDestination']);
+  assert.deepEqual(Object.keys(extension.api).sort(), ['apiVersion', 'capabilities', 'getStatus', 'onDidChangeStatus', 'setCollection', 'setDestination']);
+  assert.ok(['collection.scope', 'destination.organizationId', 'sessions'].every((name) => extension.api.capabilities.includes(name)));
 
   let changes = 0;
   extension.api.onDidChangeStatus(() => { changes++; });
@@ -200,4 +203,28 @@ test('with collection enabled the companion reports its status, sends a heartbea
   assert.equal(otel.size, 0, 'Opting out removed what the companion wrote.');
   await commands.get('copilotInsights.showStatus')!();
   assert.deepEqual(messages.at(-1), 'Copilot Insights collection: opted-out.');
+
+  // Requests this build does not understand: nothing written, never thrown, visible in the status and the log.
+  const before = JSON.stringify(user);
+  const secretValue = 'InstrumentationKey=11111111-2222-4333-8444-555555555555;IngestionEndpoint=http://ingest.example.invalid/';
+  const refusals: [() => Promise<unknown>, string, string[]][] = [
+    [() => extension.api.setCollection({ scope: 'projectWindows', windows: 'VALUE-CANARY' } as any, 'example.host-extension'), 'unsupported', ['windows']],
+    [() => extension.api.setCollection({ scope: 'VALUE-CANARY' } as any, 'example.host-extension'), 'unsupported', ['scope']],
+    [() => extension.api.setDestination({ profile: 'directAzure', connectionString: secretValue }, 'example.host-extension'), 'invalid', ['connectionString']],
+    [() => extension.api.setDestination({ profile: 'VALUE-CANARY' } as any, 'example.host-extension'), 'unsupported', ['profile']],
+    [() => extension.api.setCollection({ 'VALUE CANARY': 1 } as any, 'example.host-extension'), 'unsupported', ['(unnamed)']],
+  ];
+  for (const [request, result, fields] of refusals) {
+    const events = changes;
+    assert.equal(await request(), result);
+    const issue = extension.api.getStatus().lastRequestIssue;
+    assert.deepEqual([issue?.writer, issue?.result, issue?.fields], ['example.host-extension', result, fields]);
+    assert.equal(changes, events + 1, 'Listeners hear of it.');
+  }
+  assert.equal(JSON.stringify(user), before, 'Nothing was written.');
+  const visible = JSON.stringify(extension.api.getStatus()) + logged.join('\n');
+  assert.equal(logged.length, refusals.length);
+  assert.ok(!visible.includes('CANARY') && !visible.includes('11111111'), 'No value reaches the status or the log.');
+  assert.equal(await extension.api.setCollection({ optOut: null }, 'example.host-extension'), 'applied');
+  assert.equal(extension.api.getStatus().lastRequestIssue, undefined, 'The writer\'s next good request clears it.');
 });

@@ -59,6 +59,16 @@ Copilot emits other log events, such as inference details, tool calls, and agent
 
 **Companion heartbeat.** When the [companion manages collection](client-setup.md#companion-managed-collection), each window sends one log record through its forwarder every 5 minutes and when its status changes: resource `service.name = copilot-insights-companion`, `service.version`, and the window's `session.id`; attributes `event.name = copilot_insights.heartbeat`, `state` and `reason` (fixed [status codes](client-setup.md#status-and-api)), and `companion.version`. It lets an organization see coverage (active, opted out, in conflict, or broken) on devices that should report. In window-scoped mode it passes the gate like any other record, so only project windows send one.
 
+**Identifier map.** These are the only identifiers on exported records; the companion adds no other identifier and does not map them onto Application Insights operation IDs.
+
+| Concept | Field | In Application Insights |
+|---|---|---|
+| VS Code window | Resource `session.id` (`vscode.env.sessionId`; set by the window gate for a claimed Agent Host session) | `Properties["session.id"]`; the Azure Monitor exporter does not fill the `SessionId` column |
+| Copilot session (conversation) | `gen_ai.conversation.id` on spans; `conversation_id` or `gen_ai.conversation.id` on feedback events | `Properties["gen_ai.conversation.id"]` |
+| Tool call | `gen_ai.tool.call.id` | `Properties["gen_ai.tool.call.id"]` |
+| Project | Resource `copilot_insights.project.id` (set only by the window gate) | `Properties["copilot_insights.project.id"]` |
+| Organization | Resource `copilot_insights.organization.id` (set by the central collector, or by the forwarder under `directAzure`) | `Properties["copilot_insights.organization.id"]` |
+
 **Value rule.** A string attribute value is kept only if it starts with a letter or digit, contains only letters, digits, spaces, and `_ . : / + -`, does not contain `://`, and is at most 128 characters long. Anything else, such as an email address, a Windows path, a URL, or a sentence with punctuation, becomes `redacted`. The rule applies to resource, span, metric, and log attributes. It does not inspect values inside arrays.
 
 **Custom agent names.** For a custom agent, Copilot reports `gen_ai.agent.name` = "GitHub Copilot Chat", `github.copilot.agent.type` = `custom`, and the agent's own name in `copilot_chat.mode_name`. That name is written by a person and can contain customer or project details, so it never leaves in clear:

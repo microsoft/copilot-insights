@@ -4,8 +4,9 @@ import { AGENT_HOST_WRITTEN_AT_KEY, COLLECTION_SECTIONS, Collection, upstreamDes
 import { machineSetting } from './lifecycle.ts';
 import { WindowRegistrar, gateAvailable, type WindowRegistration } from './window.ts';
 import { SessionRegistrar, nodeFs, stateDirectory, type ScanResult, type SessionFs } from './sessions.ts';
-import { StatusTracker, probe, restartPending, sendHeartbeat, type Status } from './status.ts';
-import { Emitter, setCollection as setCollectionSetting, setDestination as setDestinationSetting, type CopilotInsightsApi } from './api.ts';
+import { StatusTracker, probe, restartPending, sendHeartbeat, type RequestIssue, type Status } from './status.ts';
+import { CAPABILITIES, Emitter, checkCollection, checkDestination, setCollection as setCollectionSetting, setDestination as setDestinationSetting,
+  type CopilotInsightsApi, type RequestCheck } from './api.ts';
 import { SECRET_KEY, directAzureDestination, ingestionHost, setConnectionString } from './destination.ts';
 import type { ForwarderDeps } from './forwarder.ts';
 
@@ -255,17 +256,40 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
   }
 
   const globalState = context.globalState;
+  const output = vscode.window.createOutputChannel?.('Copilot Insights');
+  if (output) context.subscriptions.push(output);
+  let requestIssue: RequestIssue | undefined;
+  /** Records a refused request (field names only) or clears the writer's earlier one; either way listeners hear of it. */
+  const recordRequest = (writer: unknown, refused: RequestCheck | undefined) => {
+    const name = typeof writer === 'string' && identifier.test(writer) ? writer : undefined;
+    if (refused) {
+      requestIssue = { ...(name ? { writer: name } : {}), result: refused.result, fields: refused.fields, at: Date.now() };
+      output?.appendLine(`API request from ${name ?? 'a writer that is not an identifier'} was ${refused.result}: ${refused.fields.join(', ')}. Nothing was written.`);
+      statusChanged.fire();
+    } else if (requestIssue && name && requestIssue.writer === name) {
+      requestIssue = undefined;
+      statusChanged.fire();
+    }
+  };
   const api: CopilotInsightsApi = {
     apiVersion: 1,
-    getStatus: () => ({ ...current, ...(current.dropped ? { dropped: { ...current.dropped } } : {}), ...(current.skippedSettings ? { skippedSettings: [...current.skippedSettings] } : {}) }),
+    capabilities: CAPABILITIES,
+    getStatus: () => ({ ...current, ...(current.dropped ? { dropped: { ...current.dropped } } : {}), ...(current.skippedSettings ? { skippedSettings: [...current.skippedSettings] } : {}),
+      ...(requestIssue ? { lastRequestIssue: { ...requestIssue, fields: [...requestIssue.fields] } } : {}) }),
     onDidChangeStatus: statusChanged.event,
     async setCollection(change, writer) {
+      const refused = checkCollection(change, writer);
+      recordRequest(writer, refused);
+      if (refused) return refused.result;
       if (!globalState) throw new Error('Collection is not available in this host.');
       const result = await setCollectionSetting(() => vscode.workspace.getConfiguration('copilotInsights'), globalState, vscode.ConfigurationTarget.Global, change, writer);
       await collection?.refresh();
       return result;
     },
     async setDestination(destination, writer) {
+      const refused = checkDestination(destination, writer);
+      recordRequest(writer, refused);
+      if (refused) return refused.result;
       if (!globalState || !context.secrets) throw new Error('Collection is not available in this host.');
       const result = await setDestinationSetting({
         configuration: () => vscode.workspace.getConfiguration('copilotInsights'), memento: globalState, target: vscode.ConfigurationTarget.Global,

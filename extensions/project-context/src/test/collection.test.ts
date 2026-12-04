@@ -14,6 +14,8 @@ interface Options {
   agentHostValues?: Record<string, unknown>;
   /** Keys Copilot has not registered yet; writing them throws, as VS Code does. */
   unregistered?: Set<string>;
+  /** vscode.env.isTelemetryEnabled: true only at telemetry level `all`. */
+  telemetry?: { enabled: boolean };
 }
 
 async function editor(t: test.TestContext, options: Options = {}) {
@@ -34,7 +36,7 @@ async function editor(t: test.TestContext, options: Options = {}) {
   const executed: string[] = [];
   const disposable = () => ({ dispose() {} });
   const api: any = {
-    env: { sessionId: 'native-window', isTelemetryEnabled: true, onDidChangeTelemetryEnabled: disposable },
+    env: { sessionId: 'native-window', get isTelemetryEnabled() { return options.telemetry?.enabled ?? true; }, onDidChangeTelemetryEnabled: disposable },
     ConfigurationTarget: { Global: 1 }, StatusBarAlignment: { Left: 1 },
     Uri: { joinPath: (base: string, ...parts: string[]) => [base, ...parts].join('/') },
     extensions: { onDidChange: disposable },
@@ -149,4 +151,22 @@ test('the Agent Host is not ready while its enabled key is missing', async (t) =
   const e = await editor(t, { unregistered: new Set(['chat.agentHost.otel.enabled']) });
   assert.deepEqual(e.extension.collection?.current()?.lifecycle, { state: 'disabled', reason: 'copilot-not-ready' });
   assert.equal(e.sections['chat.agentHost.otel'].size, 0);
+});
+
+test('VS Code telemetry below `all` stops collection and undoes both sections; an API writer cannot override it', async (t) => {
+  // VS Code reports isTelemetryEnabled = false for the `error`, `crash`, and `off` levels.
+  const telemetry = { enabled: false };
+  const e = await editor(t, { telemetry });
+  assert.deepEqual(e.extension.api.getStatus().reason, 'telemetry-off');
+  assert.equal(e.sections['github.copilot.chat.otel'].size + e.sections['chat.agentHost.otel'].size, 0);
+  assert.equal(e.spawned.length, 0, 'No forwarder starts.');
+  assert.equal(await e.extension.api.setCollection({ enabled: true }, 'example.host-extension'), 'applied');
+  assert.deepEqual(e.extension.api.getStatus().reason, 'telemetry-off', 'The setting is written, but telemetry still stops collection.');
+
+  telemetry.enabled = true;
+  await e.extension.collection!.refresh();
+  assert.equal(e.extension.collection?.current()?.lifecycle.state, 'applied');
+  telemetry.enabled = false;
+  await e.extension.collection!.refresh();
+  assert.deepEqual([e.extension.api.getStatus().reason, e.sections['github.copilot.chat.otel'].size, e.sections['chat.agentHost.otel'].size], ['telemetry-off', 0, 0]);
 });

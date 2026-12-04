@@ -17,16 +17,23 @@ export interface CollectionChange { enabled?: boolean | null; optOut?: boolean |
  */
 export type SetResult = 'applied' | 'policy' | 'user-set' | 'unsupported' | 'invalid';
 
+/** What this build of the API supports; callers check a capability before relying on it. */
+export const CAPABILITIES: readonly string[] = Object.freeze(['collection.enabled', 'collection.optOut', 'collection.scope', 'destination.directAzure',
+  'destination.organizationId', 'sessions', 'status.restart-required', 'status.lastRequestIssue']);
+
 export interface CopilotInsightsApi {
+  /** Raised only for a breaking change; additions add capabilities instead. */
   readonly apiVersion: 1;
+  readonly capabilities: readonly string[];
   getStatus(): Status;
   readonly onDidChangeStatus: Event<void>;
   /**
    * Writes copilotInsights.collection.enabled/optOut/scope at user scope on behalf of `writer` (an identifier such as
    * an extension ID). Returns 'policy' when a policy or managed value controls the setting, 'user-set' when the user set
-   * the value directly (it is left alone), 'unsupported' for a value this build does not understand (nothing is
-   * written), and 'applied' otherwise. A caller that must collect only project windows sets `scope` first and enables
-   * collection only when that returned 'applied'.
+   * the value directly (it is left alone), 'unsupported' for a field or value this build does not understand, 'invalid'
+   * for a writer that is not an identifier, and 'applied' otherwise. 'unsupported' and 'invalid' write nothing, never
+   * throw, and are reported in the status as `lastRequestIssue`. A caller that must collect only project windows sets
+   * `scope` first and enables collection only when that returned 'applied'.
    */
   setCollection(change: CollectionChange, writer: string): Promise<SetResult>;
   /**
@@ -35,7 +42,8 @@ export interface CopilotInsightsApi {
    * connection string in SecretStorage on behalf of `writer` only when both were applied. With `connectionString: null`,
    * releases the connection string, the profile, and the organization this writer set. The first time a writer sets a
    * destination, or when a different writer or host replaces it, the user is notified with the writer and the
-   * ingestion host. A malformed or non-HTTPS connection string, or a malformed organization ID, returns 'invalid'.
+   * ingestion host. A malformed or non-HTTPS connection string, or a malformed organization ID, returns 'invalid'; a
+   * field or profile this build does not understand returns 'unsupported'. Neither writes anything or throws.
    */
   setDestination(destination: DestinationChange, writer: string): Promise<SetResult>;
 }
@@ -101,12 +109,42 @@ const KEYS = {
 const readRecords = (memento: Memento) => ({ ...(memento.get<Record<string, WriterRecord>>(WRITERS_KEY) ?? {}) });
 const saveRecords = (memento: Memento, records: Record<string, WriterRecord>) => memento.update(WRITERS_KEY, Object.keys(records).length ? records : undefined);
 
+/** Why a request is refused before anything is written: the result and the offending field names. */
+export interface RequestCheck { result: 'unsupported' | 'invalid'; fields: string[] }
+
+// A field name the caller chose is reported only when it looks like a name, so no value can reach the status or log.
+const fieldName = (name: string) => /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(name) ? name : '(unnamed)';
+const refuse = (result: RequestCheck['result'], fields: string[]): RequestCheck => ({ result, fields: [...new Set(fields.map(fieldName))].slice(0, 10) });
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+export function checkCollection(change: unknown, writer: unknown): RequestCheck | undefined {
+  if (typeof writer !== 'string' || !identifier.test(writer)) return refuse('invalid', ['writer']);
+  if (!isObject(change)) return refuse('unsupported', ['change']);
+  const unknown = Object.keys(change).filter((name) => !Object.hasOwn(KEYS, name));
+  if (unknown.length) return refuse('unsupported', unknown);
+  const bad = (Object.keys(KEYS) as (keyof typeof KEYS)[]).filter((name) => change[name] !== undefined && !KEYS[name].valid(change[name]));
+  return bad.length ? refuse('unsupported', bad) : undefined;
+}
+
+export function checkDestination(destination: unknown, writer: unknown): RequestCheck | undefined {
+  if (typeof writer !== 'string' || !identifier.test(writer)) return refuse('invalid', ['writer']);
+  if (!isObject(destination)) return refuse('unsupported', ['destination']);
+  const unknown = Object.keys(destination).filter((name) => !['profile', 'connectionString', 'organizationId'].includes(name));
+  if (unknown.length) return refuse('unsupported', unknown);
+  if (destination.profile !== 'directAzure') return refuse('unsupported', ['profile']);
+  const { connectionString, organizationId } = destination;
+  const malformed = [
+    ...(connectionString !== null && (typeof connectionString !== 'string' || !ingestionHost(connectionString)) ? ['connectionString'] : []),
+    ...(organizationId !== undefined && (typeof organizationId !== 'string' || !identifier.test(organizationId)) ? ['organizationId'] : []),
+  ];
+  return malformed.length ? refuse('invalid', malformed) : undefined;
+}
+
 export async function setCollection(configuration: () => Configuration, memento: Memento, target: Target,
   change: CollectionChange, writer: string): Promise<SetResult> {
-  if (!identifier.test(writer)) throw new Error('The writer must be an identifier such as an extension ID.');
-  const names = (Object.keys(KEYS) as (keyof typeof KEYS)[]).filter((name) => name in change && change[name] !== undefined);
-  // Every value is checked before anything is written.
-  if (names.some((name) => !KEYS[name].valid(change[name]))) return 'unsupported';
+  const refused = checkCollection(change, writer);
+  if (refused) return refused.result;
+  const names = (Object.keys(KEYS) as (keyof typeof KEYS)[]).filter((name) => change[name] !== undefined);
   const records = readRecords(memento);
   const outcomes: SetResult[] = [];
   for (const name of names) outcomes.push(await setOwned(configuration, records, target, KEYS[name].key, change[name], writer));
@@ -124,11 +162,9 @@ export interface DestinationDeps {
 
 /** Selects (or with a null connection string, releases) the direct profile, organization, and connection string for `writer`. */
 export async function setDestination(deps: DestinationDeps, destination: DestinationChange, writer: string): Promise<SetResult> {
-  if (!identifier.test(writer)) throw new Error('The writer must be an identifier such as an extension ID.');
-  if (destination?.profile !== 'directAzure') return 'unsupported';
+  const refused = checkDestination(destination, writer);
+  if (refused) return refused.result;
   const { connectionString, organizationId } = destination;
-  if (connectionString !== null && (typeof connectionString !== 'string' || !ingestionHost(connectionString))) return 'invalid';
-  if (organizationId !== undefined && (typeof organizationId !== 'string' || !identifier.test(organizationId))) return 'invalid';
   const { configuration, memento, target } = deps;
   const records = readRecords(memento);
   if (connectionString === null) {

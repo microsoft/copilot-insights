@@ -18,7 +18,11 @@ export interface Status {
   dropped?: { held: number; gated: number; exportFailed: number };
   /** Agent Host settings VS Code does not let users write (for example policy-only ones), skipped; names only. */
   skippedSettings?: string[];
+  /** The last API request that was not understood; field names only, never values. Cleared by the writer's next good request. */
+  lastRequestIssue?: RequestIssue;
 }
+
+export interface RequestIssue { writer?: string; result: 'unsupported' | 'invalid'; fields: string[]; at: number }
 
 export interface ExporterCounts { sent: number; failed: number }
 

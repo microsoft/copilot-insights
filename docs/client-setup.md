@@ -124,8 +124,10 @@ Other extensions get a versioned API from `vscode.extensions.getExtension(<compa
 ```ts
 interface CopilotInsightsApi {
   readonly apiVersion: 1;
+  readonly capabilities: readonly string[];
   getStatus(): { state: string; reason?: string; projectWindow: boolean; companionVersion: string; destination?: string; lastExportAt?: number;
-    dropped?: { held: number; gated: number; exportFailed: number } };
+    dropped?: { held: number; gated: number; exportFailed: number }; skippedSettings?: string[];
+    lastRequestIssue?: { writer?: string; result: 'unsupported' | 'invalid'; fields: string[]; at: number } };
   onDidChangeStatus(listener: () => unknown): { dispose(): unknown };
   setCollection(change: { enabled?: boolean | null; optOut?: boolean | null; scope?: 'projectWindows' | 'allWindows' | null }, writer: string): Promise<SetResult>;
   setDestination(destination: { profile: 'directAzure'; connectionString: string | null; organizationId?: string }, writer: string): Promise<SetResult>;
@@ -133,7 +135,13 @@ interface CopilotInsightsApi {
 type SetResult = 'applied' | 'policy' | 'user-set' | 'unsupported' | 'invalid';
 ```
 
-`setCollection` writes `copilotInsights.collection.enabled`/`optOut`/`scope` at user scope and records `writer` (an identifier such as the calling extension's ID). Passing `null` clears a value, but only one the same writer set. A value the user set directly is left alone and returns `user-set`, a policy or managed value returns `policy`, and a later change by the user makes the value the user's. A value this build does not understand returns `unsupported` and nothing is written. A tool that carries its own opt-out over to the companion therefore undoes only what it wrote.
+**Versioning.** `capabilities` lists what this build supports: `collection.enabled`, `collection.optOut`, `collection.scope`, `destination.directAzure`, `destination.organizationId`, `sessions`, `status.restart-required`, and `status.lastRequestIssue`. Check a capability before relying on it, for example refuse to turn collection on when `collection.scope` is missing and you need project windows only. Additions add capabilities; only a breaking change raises `apiVersion`.
+
+**Requests the companion does not understand.** Neither setter throws for an unknown field, an unsupported value, or a writer that is not an identifier. It writes nothing and returns `unsupported` (an unknown field or value) or `invalid` (a malformed value or writer), never `applied` for something it ignored. The status then carries `lastRequestIssue` with the writer and the field names, never values; the **Copilot Insights** output channel logs the same, and `onDidChangeStatus` fires. The writer's next accepted request clears it.
+
+**Consent.** Collection runs only when every one of these allows it, and the status reports the first that stops it: a policy or managed value (`policy-off`), `collection.optOut` whoever set it (`opted-out`), `collection.enabled` (`disabled`, `setting`), and VS Code telemetry at `all` (`disabled`, `telemetry-off`; the `error`, `crash`, and `off` levels stop collection, as `vscode.env.isTelemetryEnabled` reports). The API changes only `optOut`, `enabled`, and `scope`; it cannot override a policy or VS Code's telemetry level. An extension that has its own opt-out carries it over through `setCollection({ optOut: true }, writer)`.
+
+`setCollection` writes `copilotInsights.collection.enabled`/`optOut`/`scope` at user scope and records `writer` (an identifier such as the calling extension's ID). Passing `null` clears a value, but only one the same writer set. A value the user set directly is left alone and returns `user-set`, a policy or managed value returns `policy`, and a later change by the user makes the value the user's. A tool that carries its own opt-out over to the companion therefore undoes only what it wrote.
 
 `setDestination` selects the `directAzure` profile and, if given, `copilotInsights.directAzure.organizationId` under the same rules, and stores the connection string in SecretStorage only when both were accepted; a profile or organization the user or a policy chose is left alone and nothing is stored. `connectionString: null` releases the profile, the organization, and the connection string, again only what the writer set. A malformed connection string or organization ID returns `invalid` and nothing is written. The writer and ingestion host are announced as described above.
 
