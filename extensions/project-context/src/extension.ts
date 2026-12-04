@@ -257,7 +257,7 @@ export async function activateWithApi(vscode: VSCode, context: ExtensionContext,
   const globalState = context.globalState;
   const api: CopilotInsightsApi = {
     apiVersion: 1,
-    getStatus: () => ({ ...current, ...(current.dropped ? { dropped: { ...current.dropped } } : {}) }),
+    getStatus: () => ({ ...current, ...(current.dropped ? { dropped: { ...current.dropped } } : {}), ...(current.skippedSettings ? { skippedSettings: [...current.skippedSettings] } : {}) }),
     onDidChangeStatus: statusChanged.event,
     async setCollection(change, writer) {
       if (!globalState) throw new Error('Collection is not available in this host.');

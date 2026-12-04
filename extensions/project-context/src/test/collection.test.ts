@@ -127,3 +127,26 @@ test('settings Copilot has not registered yet are retried, not reported as a con
   assert.deepEqual(Object.fromEntries(e.sections['github.copilot.chat.otel']), desired);
   assert.equal(e.sections['chat.agentHost.otel'].size, 5);
 });
+
+test('an Agent Host setting VS Code does not let users write is skipped and reported, and the rest still applies', async (t) => {
+  // VS Code 1.148 registers chat.agentHost.otel.captureIdentity as policy-only; writing it throws.
+  const e = await editor(t, { unregistered: new Set(['chat.agentHost.otel.captureIdentity']) });
+  const { captureIdentity: _, ...writable } = desired;
+  assert.deepEqual(Object.fromEntries(e.sections['chat.agentHost.otel']), writable);
+  assert.deepEqual(Object.keys(e.state.get(AGENT_HOST_WRITTEN_KEY) as object).sort(), Object.keys(writable).sort());
+  assert.ok(typeof e.state.get(AGENT_HOST_WRITTEN_AT_KEY) === 'number');
+  assert.ok(e.messages.some((message) => /Quit and reopen VS Code/.test(message.text)), 'The restart prompt is still shown.');
+  assert.deepEqual(e.extension.collection?.current()?.agentHost, { state: 'applied', wrote: Object.keys(writable), captureOn: false, skipped: ['captureIdentity'] });
+  const status = e.extension.api.getStatus();
+  assert.deepEqual([status.state, status.skippedSettings], ['restart-required', ['captureIdentity']]);
+
+  e.messages.length = 0;
+  await e.extension.collection!.refresh();
+  assert.equal(e.messages.length, 0, 'A skipped key is not retried into a new prompt.');
+});
+
+test('the Agent Host is not ready while its enabled key is missing', async (t) => {
+  const e = await editor(t, { unregistered: new Set(['chat.agentHost.otel.enabled']) });
+  assert.deepEqual(e.extension.collection?.current()?.lifecycle, { state: 'disabled', reason: 'copilot-not-ready' });
+  assert.equal(e.sections['chat.agentHost.otel'].size, 0);
+});

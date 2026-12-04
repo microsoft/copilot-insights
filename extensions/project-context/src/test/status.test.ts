@@ -28,6 +28,8 @@ test('each collection state is reported in order, with fixed reason codes only',
   assert.equal(state(snapshot(applied, leader), { unsupportedHarness: true }), 'unsupported-harness');
   assert.equal(state(snapshot(applied, leader)), 'active');
   assert.equal(state(snapshot({ state: 'applied', wrote: [], captureOn: true }, leader)), 'active:capture-on');
+  const skipped = new StatusTracker('1.2.3').compute({ ...snapshot(applied, leader), agentHost: { ...applied, skipped: ['captureIdentity'] } }, {}, true, 0);
+  assert.deepEqual([skipped.state, skipped.reason, skipped.skippedSettings], ['active', 'setting-skipped', ['captureIdentity']]);
   const status = new StatusTracker('1.2.3').compute(snapshot(applied, leader), {}, false, 0);
   assert.deepEqual([status.companionVersion, status.projectWindow], ['1.2.3', false]);
 });

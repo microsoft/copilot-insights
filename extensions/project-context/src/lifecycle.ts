@@ -16,7 +16,7 @@ export type CollectionState =
   | { state: 'opted-out' }
   | { state: 'policy-off' }
   | { state: 'conflict'; reason: ConflictReason }
-  | { state: 'applied'; wrote: string[]; captureOn: boolean };
+  | { state: 'applied'; wrote: string[]; captureOn: boolean; skipped?: string[] };
 
 export interface Written { value: unknown; at: number }
 export interface Memento { get<T>(key: string): T | undefined; update(key: string, value: unknown): Thenable<void> }
@@ -92,13 +92,20 @@ export class Lifecycle {
   private readonly target: ConfigurationTarget;
   private readonly now: () => number;
   private readonly writtenKey: string;
+  private readonly skipUnwritable: boolean;
 
-  constructor(configuration: () => OtelConfiguration, memento: Memento, target: ConfigurationTarget, now: () => number = Date.now, writtenKey = WRITTEN_KEY) {
+  /**
+   * With `skipUnwritable`, a key VS Code does not let users write (unregistered, or policy-only such as the Agent
+   * Host's captureIdentity) is skipped and reported instead of stopping; only a missing `enabled` key means not ready.
+   */
+  constructor(configuration: () => OtelConfiguration, memento: Memento, target: ConfigurationTarget, now: () => number = Date.now, writtenKey = WRITTEN_KEY,
+    skipUnwritable = false) {
     this.configuration = configuration;
     this.memento = memento;
     this.target = target;
     this.now = now;
     this.writtenKey = writtenKey;
+    this.skipUnwritable = skipUnwritable;
   }
 
   written(): Record<string, Written> { return { ...(this.memento.get<Record<string, Written>>(this.writtenKey) ?? {}) }; }
@@ -122,9 +129,17 @@ export class Lifecycle {
     const configuration = this.configuration();
     const written = this.written();
     const wrote: string[] = [];
+    const skipped: string[] = [];
     let captureOn = false;
+    const notReady = async (): Promise<CollectionState> => {
+      await this.memento.update(this.writtenKey, Object.keys(written).length ? written : undefined);
+      return { state: 'disabled', reason: 'copilot-not-ready' };
+    };
+    if (this.skipUnwritable && configuration.inspect('enabled') === undefined) return notReady();
     for (const [key, value] of Object.entries(desiredSettings(port))) {
-      const current = configuration.inspect(key)?.globalValue;
+      const inspected = configuration.inspect(key);
+      if (this.skipUnwritable && inspected === undefined) { skipped.push(key); continue; }
+      const current = inspected?.globalValue;
       const ours = key in written && same(current, written[key].value);
       if (key in written && !ours) delete written[key];
       // Unset keys are filled; a key that still holds what the companion wrote follows a changed value (such as the port).
@@ -132,9 +147,9 @@ export class Lifecycle {
         try {
           await configuration.update(key, value, this.target);
         } catch {
+          if (this.skipUnwritable && key !== 'enabled') { skipped.push(key); continue; }
           // In a fresh profile Copilot registers its settings only after sign-in; writing an unregistered key throws.
-          await this.memento.update(this.writtenKey, Object.keys(written).length ? written : undefined);
-          return { state: 'disabled', reason: 'copilot-not-ready' };
+          return notReady();
         }
         written[key] = { value, at: this.now() };
         wrote.push(key);
@@ -143,7 +158,7 @@ export class Lifecycle {
       }
     }
     await this.memento.update(this.writtenKey, written);
-    return { state: 'applied', wrote, captureOn };
+    return { state: 'applied', wrote, captureOn, ...(skipped.length ? { skipped } : {}) };
   }
 
   /** Removes only keys that still hold the value the companion wrote; a changed value now belongs to the user. */

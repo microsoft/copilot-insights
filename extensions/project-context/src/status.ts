@@ -16,6 +16,8 @@ export interface Status {
   destination?: string;
   lastExportAt?: number;
   dropped?: { held: number; gated: number; exportFailed: number };
+  /** Agent Host settings VS Code does not let users write (for example policy-only ones), skipped; names only. */
+  skippedSettings?: string[];
 }
 
 export interface ExporterCounts { sent: number; failed: number }
@@ -70,13 +72,15 @@ export class StatusTracker {
   constructor(version: string) { this.version = version; }
 
   compute(snapshot: CollectionSnapshot | undefined, probes: Probes, projectWindow: boolean, now = Date.now()): Status {
-    const base = { projectWindow, companionVersion: this.version };
+    const base: Pick<Status, 'projectWindow' | 'companionVersion' | 'skippedSettings'> = { projectWindow, companionVersion: this.version };
     const lifecycle = snapshot?.lifecycle;
     if (!snapshot || !lifecycle) return { ...base, state: 'disabled', reason: 'starting' };
     if (lifecycle.state === 'policy-off') return { ...base, state: 'policy-off' };
     if (lifecycle.state === 'opted-out') return { ...base, state: 'opted-out' };
     if (lifecycle.state === 'disabled') return { ...base, state: 'disabled', reason: lifecycle.reason ?? 'setting' };
     if (lifecycle.state === 'conflict') return { ...base, state: 'conflict', reason: lifecycle.reason };
+    const skipped = snapshot.agentHost?.state === 'applied' ? snapshot.agentHost.skipped : undefined;
+    if (skipped?.length) base.skippedSettings = [...skipped];
     if (probes.unsupportedHarness) return { ...base, state: 'unsupported-harness' };
     // The Agent Host's records can be tied to projects only through Copilot's session state.
     if (probes.gated && snapshot.agentHost?.state === 'applied' && probes.sessionState === 'unavailable') {
@@ -101,7 +105,8 @@ export class StatusTracker {
     const first = this.samples[0]?.counts;
     const last = this.samples.at(-1)?.counts;
     if (first && last && last.failed > first.failed && last.sent <= first.sent) return { ...base, ...extra, state: 'export-failing' };
-    return { ...base, ...extra, state: 'active', ...(lifecycle.state === 'applied' && lifecycle.captureOn ? { reason: 'capture-on' } : {}) };
+    const reason = lifecycle.state === 'applied' && lifecycle.captureOn ? 'capture-on' : skipped?.length ? 'setting-skipped' : undefined;
+    return { ...base, ...extra, state: 'active', ...(reason ? { reason } : {}) };
   }
 }
 

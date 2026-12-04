@@ -71,7 +71,7 @@ export class Collection {
     this.memento = memento;
     this.lifecycle = new Lifecycle(() => vscode.workspace.getConfiguration(OTEL_SECTION), memento, vscode.ConfigurationTarget.Global);
     this.agentHost = new Lifecycle(() => vscode.workspace.getConfiguration(AGENT_HOST_SECTION), memento, vscode.ConfigurationTarget.Global,
-      Date.now, AGENT_HOST_WRITTEN_KEY);
+      Date.now, AGENT_HOST_WRITTEN_KEY, true);
     this.supervisor = new ForwarderSupervisor(deps);
   }
 
