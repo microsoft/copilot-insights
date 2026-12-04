@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/copilot-insights/blob/main/docs/schemas/project.schema.json",
+  "title": "Copilot Insights project marker",
+  "description": "The .copilot-insights/project.json file in a window's first workspace folder. See docs/projects.md. Unknown properties are allowed and stay on the device.",
+  "type": "object",
+  "properties": {
+    "project": {
+      "description": "A project ID, or the reserved value \"unspecified\": the window opts in to collection without a specific project.",
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+    },
+    "source": {
+      "description": "Identifier of the tool that wrote the marker, shown in the status-bar tooltip. Stays on the device.",
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+    },
+    "priority": {
+      "description": "A tool replaces an existing marker only when its priority is greater than or equal to the stored one. 100 is the status-bar picker, so a person's choice wins. Missing or invalid means 0. Stays on the device.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "updatedAt": {
+      "description": "When the marker was last written.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": true
+}

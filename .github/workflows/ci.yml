@@ -55,6 +55,11 @@ jobs:
             console.log('Collector-to-analytics verification passed.');
           "
 
+      # After the analytics check, which counts the verification fixture only.
+      - name: Replay conformance fixtures
+        shell: pwsh
+        run: ./scripts/replay-fixtures.ps1 -Expectation local -TimeoutSeconds 60
+
       - name: Validate the azure and forwarder profiles
         run: |
           for profile in azure forwarder; do
@@ -78,6 +83,86 @@ jobs:
         if: always()
         run: docker compose -f deploy/local/compose.yaml down
 
+  forwarder:
+    name: Slim forwarder build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: collector/components/go.mod
+          cache: false
+
+      - name: Test the forwarder's own components
+        working-directory: collector/components
+        run: go test -race -count=1 ./...
+
+      - name: Build otelcol-ci for linux-x64
+        shell: pwsh
+        run: ./scripts/build-forwarder.ps1 -Target linux-x64
+
+      - name: Validate every profile with the slim build
+        env:
+          CI_ORGANIZATION_ID: ci
+          CI_OIDC_ISSUER_URL: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0
+          CI_OIDC_AUDIENCE: 00000000-0000-0000-0000-000000000001
+          AZURE_CLIENT_ID: 00000000-0000-0000-0000-000000000002
+          APPLICATIONINSIGHTS_CONNECTION_STRING: InstrumentationKey=00000000-0000-0000-0000-000000000003;IngestionEndpoint=https://example.invalid/
+          CI_UPSTREAM_ENDPOINT: https://collector.example.invalid
+          CI_UPSTREAM_SCOPE: api://00000000-0000-0000-0000-000000000001/Telemetry.Write
+          CI_CONTROL_TOKEN: validation-token-0123456789abcdef0123
+        run: |
+          for profiles in local azure forwarder forwarder,windowgate,telemetry direct-azure direct-azure,direct-azure-entra direct-azure,windowgate,telemetry; do
+            args=(--config=collector/config/base.yaml)
+            for profile in ${profiles//,/ }; do args+=("--config=collector/config/${profile}.yaml"); done
+            collector/_build/linux-x64/otelcol-ci validate "${args[@]}"
+          done
+
+      - name: Verify window-scoped collection with the slim build
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/windowgate"
+          $token = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          $env:CI_ORGANIZATION_ID = 'local-vscode'
+          $env:CI_OTLP_HTTP_ENDPOINT = '127.0.0.1:4318'; $env:CI_HEALTH_ENDPOINT = '127.0.0.1:13133'
+          $env:CI_LOCAL_OUTPUT_PATH = "$out/telemetry.jsonl"; $env:CI_LOCAL_METRICS_OUTPUT_PATH = "$out/metrics.jsonl"
+          $env:CI_DASHBOARD_OTLP_ENDPOINT = '127.0.0.1:1'; $env:CI_CONTROL_TOKEN = $token; $env:CI_WINDOWGATE_HOLD = '2s'
+          $collector = Start-Process -FilePath collector/_build/linux-x64/otelcol-ci -PassThru -RedirectStandardError "$out/collector.log" -ArgumentList @(
+            '--config=collector/config/base.yaml', '--config=collector/config/local.yaml', '--config=collector/config/windowgate.yaml')
+          $common = @{ Endpoint = 'http://127.0.0.1:4318'; HealthEndpoint = 'http://127.0.0.1:13133/'; OutputPath = "$out/telemetry.jsonl"; MetricsPath = "$out/metrics.jsonl"
+            ControlEndpoint = 'http://127.0.0.1:4320'; ControlToken = $token; TimeoutSeconds = 60 }
+          try {
+            ./scripts/verify.ps1 @common -HoldSeconds 2
+            ./scripts/replay-fixtures.ps1 -Expectation windowgate @common
+            ./scripts/replay-fixtures.ps1 -Expectation windowgate-unregistered -SettleSeconds 5 @common
+          } catch {
+            Get-Content "$out/collector.log" -Tail 50
+            throw
+          } finally { Stop-Process -Id $collector.Id }
+
+      - name: Replay fixtures with an agent-name key on the slim build
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/agentkey"
+          $key = 'fixtureagentkey0123456789'
+          $env:CI_ORGANIZATION_ID = 'local-vscode'; $env:CI_AGENT_NAME_KEY = $key
+          $env:CI_OTLP_HTTP_ENDPOINT = '127.0.0.1:4318'; $env:CI_HEALTH_ENDPOINT = '127.0.0.1:13133'
+          $env:CI_LOCAL_OUTPUT_PATH = "$out/telemetry.jsonl"; $env:CI_LOCAL_METRICS_OUTPUT_PATH = "$out/metrics.jsonl"; $env:CI_DASHBOARD_OTLP_ENDPOINT = '127.0.0.1:1'
+          $collector = Start-Process -FilePath collector/_build/linux-x64/otelcol-ci -PassThru -RedirectStandardError "$out/collector.log" -ArgumentList @(
+            '--config=collector/config/base.yaml', '--config=collector/config/local.yaml')
+          try {
+            ./scripts/replay-fixtures.ps1 -Expectation agentkey -AgentNameKey $key -Endpoint 'http://127.0.0.1:4318' -HealthEndpoint 'http://127.0.0.1:13133/' `
+              -OutputPath "$out/telemetry.jsonl" -MetricsPath "$out/metrics.jsonl" -TimeoutSeconds 60
+          } catch {
+            Get-Content "$out/collector.log" -Tail 50
+            throw
+          } finally { Stop-Process -Id $collector.Id }
+
+      - name: Check the direct Azure Monitor profile against a stand-in ingestion endpoint
+        shell: pwsh
+        run: ./scripts/tests/direct-azure.tests.ps1 -Collector collector/_build/linux-x64/otelcol-ci
+
   typescript:
     name: TypeScript checks
     runs-on: ubuntu-latest
@@ -99,6 +184,10 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test
+
+      - name: Package the project companion and check the VSIX contents
+        shell: pwsh
+        run: ./scripts/package-companion.ps1 -OutputPath "$env:RUNNER_TEMP/copilot-insights-project.vsix"
 
   template:
     name: Azure template
@@ -136,6 +225,10 @@ jobs:
       - name: Test the verification signal contract
         shell: pwsh
         run: ./scripts/tests/fixture-contract.tests.ps1
+
+      - name: Test the slim forwarder manifest against the profiles
+        shell: pwsh
+        run: ./scripts/tests/forwarder-build.tests.ps1
 
       - name: Test remote verification tenant and transport guards
         shell: pwsh

@@ -1,0 +1,24 @@
+{
+  "description": "A companion heartbeat as built by extensions/project-context/src/status.ts, plus negative controls the allow-list must strip.",
+  "expectations": {
+    "local": {
+      "description": "base.yaml + local.yaml: the heartbeat passes with status codes only.",
+      "spans": [],
+      "metrics": [],
+      "logs": ["copilot_insights.heartbeat"],
+      "present": [
+        { "signal": "resource", "attribute": "service.name", "value": "copilot-insights-companion" },
+        { "signal": "resource", "attribute": "session.id", "value": "{session:session-00000000000000000000000000000002}" },
+        { "signal": "log", "attribute": "state", "value": "active" },
+        { "signal": "log", "attribute": "reason", "value": "capture-on" },
+        { "signal": "log", "attribute": "companion.version", "value": "0.2.0" }
+      ],
+      "absentAttributes": [
+        { "signal": "resource", "attribute": "host.name" },
+        { "signal": "log", "attribute": "workspace.path" },
+        { "signal": "log", "attribute": "user.name" }
+      ],
+      "absentText": ["CANARY-"]
+    }
+  }
+}

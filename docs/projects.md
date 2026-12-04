@@ -15,7 +15,7 @@ The selection is stored in the first workspace folder's `.copilot-insights/proje
 }
 ```
 
-Project IDs are 1–128 letters, digits, dots, underscores, or hyphens, starting with a letter or digit, such as `contoso.alpha`. Use a convention such as `<team>.<project>` where names could collide. Missing, unreadable, oversized (over 4 KiB), or malformed documents mean **Unattributed**, never a guessed project. Only `project` is read; other properties stay on the machine.
+Project IDs are 1–128 letters, digits, dots, underscores, or hyphens, starting with a letter or digit, such as `contoso.alpha`. `unspecified` is reserved (see below). Use a convention such as `<team>.<project>` where names could collide. Missing, unreadable, oversized (over 4 KiB), or malformed documents mean **Unattributed**, never a guessed project. Only `project`, `source`, and `priority` are read; other properties stay on the machine.
 
 - When the companion creates `.copilot-insights/`, it adds a `.gitignore` containing `*`, keeping the selection out of source control. An existing `.gitignore` in that folder is left unchanged, so a team can deliberately share a default project. Ignore rules do not untrack an already committed file. This repository also ignores `.copilot-insights` folders.
 - Multi-root workspaces use their **first folder**, not whichever editor has focus. Two windows on different folders can select different projects. Windows on the same folder share the same file; independent selections require separate folders.
@@ -23,6 +23,24 @@ Project IDs are 1–128 letters, digits, dots, underscores, or hyphens, starting
 ## Set the project from another tool
 
 The status bar is optional. Another tool can write `.copilot-insights/project.json` in the first workspace folder; the companion watches the file and registers the change. An organization's existing project or work-tracking tooling can map its own identifiers to a project ID this way. Copilot Insights does not read other tools' configuration files.
+
+The file follows [`project.schema.json`](schemas/project.schema.json). Several tools can share it:
+
+```json
+{
+  "project": "contoso.alpha",
+  "source": "example-tool",
+  "priority": 20,
+  "updatedAt": "2026-11-30T12:00:00Z"
+}
+```
+
+- `project` is a project ID, or the reserved value `unspecified`: the window opts in to collection without a specific project. The portal registers such a window as unattributed (`null`); [window-scoped collection](client-setup.md#window-scoped-collection) treats it as a project window.
+- `source` identifies the writer and appears in the status-bar tooltip.
+- `priority` is an integer from 0 to 100 (missing or invalid means 0). A tool replaces an existing marker only when its priority is greater than or equal to the stored one, so a tool can update its own value but not one written at a higher priority. The status-bar picker writes priority 100 with `source` `copilot-insights.picker`, so a person's choice wins; **Clear Project** removes `project`, `source`, and `priority`, so tools can set the marker again.
+- Writers keep unknown fields when they rewrite the file, as the picker does. `source` and `priority` never leave the device; only the project ID is registered.
+
+The companion cannot enforce the priority rule on other writers; it is a convention for tools that share the file. Files without the new fields behave as before.
 
 For a local source run, launch VS Code with `--extensionDevelopmentPath` pointing at the companion, as shown in the [README walkthrough](../README.md#2-enable-logging-and-do-a-small-vs-codecopilot-task). Extension settings are machine-scoped; workspace configuration cannot change the service origin or authentication mode. Remote/SSH/WSL development runs the workspace extension in that environment, so its loopback address must reach a qualified local service there. Remote runtime qualification is not implied by a desktop test.
 

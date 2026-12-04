@@ -5,3 +5,5 @@ tsconfig.json
 node_modules/**
 package-lock.json
 **/*.vsix
+**/*.vsix.sha256
+**/*.map

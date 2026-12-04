@@ -1,0 +1,23 @@
+# Window-scoped collection overlay for the desktop forwarder (otelcol-ci only; otelcol-contrib lacks windowgate).
+#   --config=base.yaml --config=forwarder.yaml --config=windowgate.yaml
+# Passes only records from VS Code windows that the companion registered with a project; everything else is dropped
+# on the device. The companion layers this on when copilotInsights.collection.scope is "projectWindows". The processor
+# lists repeat base.yaml's with windowgate inserted, because configuration layers replace lists rather than merge them;
+# scripts/tests/forwarder-build.tests.ps1 checks that they stay in step.
+processors:
+  windowgate:
+    # Loopback control API the companion registers windows with; every request carries this token.
+    endpoint: "127.0.0.1:${env:CI_CONTROL_PORT:-4320}"
+    token: "${env:CI_CONTROL_TOKEN}"
+    # Records from a window that has not registered yet wait this long, within this budget per signal.
+    hold: "${env:CI_WINDOWGATE_HOLD:-30s}"
+    max_held_bytes: 8388608
+
+service:
+  pipelines:
+    traces:
+      processors: [memory_limiter, resource/client-project, windowgate, filter/allowlist, transform/allowlist, resource/organization, batch]
+    metrics:
+      processors: [memory_limiter, resource/client-project, windowgate, filter/allowlist, transform/allowlist, resource/organization, batch]
+    logs:
+      processors: [memory_limiter, resource/client-project, windowgate, filter/allowlist, transform/allowlist, resource/organization, batch]

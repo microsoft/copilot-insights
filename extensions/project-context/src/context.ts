@@ -15,13 +15,61 @@ export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 export const PROJECT_PATH = '.copilot-insights/project.json';
 export const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+/** Removes trailing characters in `characters` in linear time (a `[...]+$` regular expression can backtrack). */
+export function trimEnd(value: string, characters = '/'): string {
+  let end = value.length;
+  while (end > 0 && characters.includes(value[end - 1])) end--;
+  return value.slice(0, end);
+}
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
-export function projectFromDocument(text: string | undefined): string | null {
+/** Reserved project value: the window opts in to collection without a specific project. */
+export const UNSPECIFIED = 'unspecified';
+/** Priority the status-bar picker writes, so a person's choice wins over other tools. */
+export const PICKER_PRIORITY = 100;
+export const PICKER_SOURCE = 'copilot-insights.picker';
+
+export interface Marker {
+  /** A project ID, or null when the window has no project (including the reserved `unspecified`). */
+  project: string | null;
+  /** The window opted in: a project ID or `unspecified`. */
+  optedIn: boolean;
+  source?: string;
+  priority: number;
+}
+
+function parseObject(text: string | undefined): Record<string, unknown> | undefined {
   try {
     const value = JSON.parse(text as string);
-    return value && typeof value.project === 'string' && identifier.test(value.project) ? value.project : null;
-  } catch { return null; }
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+  } catch { return undefined; }
+}
+
+export function markerFromDocument(text: string | undefined): Marker {
+  const value = parseObject(text);
+  const raw = value && typeof value.project === 'string' && identifier.test(value.project) ? value.project : null;
+  const priority = value && Number.isSafeInteger(value.priority) && (value.priority as number) >= 0 && (value.priority as number) <= PICKER_PRIORITY ? value.priority as number : 0;
+  const source = value && typeof value.source === 'string' && identifier.test(value.source) ? value.source : undefined;
+  return { project: raw === UNSPECIFIED ? null : raw, optedIn: raw !== null, ...(source ? { source } : {}), priority };
+}
+
+export function projectFromDocument(text: string | undefined): string | null {
+  return markerFromDocument(text).project;
+}
+
+/** Whether a writer with `priority` may replace the marker in `existing`. Equal priority replaces, so a tool can update its own value. */
+export function canReplaceMarker(existing: string | undefined, priority: number): boolean {
+  const current = markerFromDocument(existing);
+  return !current.optedIn || priority >= current.priority;
+}
+
+/** The next document text for a marker write, keeping unknown fields. `project: null` removes the marker. */
+export function nextMarkerDocument(existing: string | undefined, marker: { project: string | null; source: string; priority: number }, now = new Date()): string {
+  const next: Record<string, unknown> = { ...parseObject(existing), updatedAt: now.toISOString() };
+  if (marker.project) Object.assign(next, { project: marker.project, source: marker.source, priority: marker.priority });
+  else { delete next.project; delete next.source; delete next.priority; }
+  return `${JSON.stringify(next, null, 2)}\n`;
 }
 
 export function connectionSettings(configuration: Pick<WorkspaceConfiguration, 'inspect'>): Connection {

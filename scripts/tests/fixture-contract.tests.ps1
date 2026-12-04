@@ -39,7 +39,7 @@ Test-Case 'Resources use the documented service and explicit fixture provenance'
     }
 }
 
-Test-Case 'Span operation types match the VS Code guide, including the rejected hook' {
+Test-Case 'Span operation types match the VS Code guide, including the hook' {
     $operations = @($spans | ForEach-Object { Get-StringAttribute $_.attributes 'gen_ai.operation.name' } | Sort-Object)
     Assert-That (($operations -join ',') -eq 'chat,execute_hook,execute_tool,invoke_agent') 'Unexpected span operation.'
     foreach ($span in $spans) {
@@ -138,6 +138,117 @@ Test-Case 'OTLP JSON round-tripping preserves integer encodings' {
 Test-Case 'Separate fixture runs cannot reuse trace identities' {
     $next = & $verifyScript -PayloadOnly
     Assert-That ($next.Traces.resourceSpans[0].scopeSpans[0].spans[0].traceId -ne $spans[0].traceId) 'Each test run needs its own trace ID.'
+}
+
+$fixtureDirectory = Join-Path $PSScriptRoot '..' '..' 'fixtures' 'copilot-otlp'
+$replayScript = Join-Path $PSScriptRoot '..' 'replay-fixtures.ps1'
+$sanitizeScript = Join-Path $PSScriptRoot '..' 'sanitize-otlp.ps1'
+$fixtureFiles = @(Get-ChildItem -LiteralPath $fixtureDirectory -Filter '*.jsonl')
+$syntheticFixture = Join-Path $fixtureDirectory 'synthetic-0.0.0-local.jsonl'
+
+Test-Case 'Every replay fixture is OTLP JSONL with a named expectation and only reserved example hosts' {
+    Assert-That ($fixtureFiles.Count -ge 1) 'Expected at least one replay fixture.'
+    foreach ($file in $fixtureFiles) {
+        Assert-That ($file.Name -match '^[a-z0-9]+-[0-9][0-9A-Za-z.+-]*-[a-z]+\.jsonl$') "Fixture $($file.Name) must be named <client>-<version>-<harness>.jsonl."
+        $expectPath = [IO.Path]::ChangeExtension($file.FullName, '.expect.json')
+        Assert-That (Test-Path -LiteralPath $expectPath) "Fixture $($file.Name) needs a matching .expect.json."
+        $expect = Get-Content -LiteralPath $expectPath -Raw | ConvertFrom-Json -AsHashtable
+        Assert-That ($expect.expectations.Count -ge 1) "Fixture $($file.Name) needs at least one expectation."
+        foreach ($name in $expect.expectations.Keys) {
+            $expectation = $expect.expectations[$name]
+            foreach ($key in $expectation.Keys) { Assert-That ($key -in 'description', 'spans', 'metrics', 'logs', 'present', 'absentAttributes', 'absentText', 'windows', 'sessions') "Unknown expectation key '$key' in $name." }
+            foreach ($check in @($expectation.present) + @($expectation.absentAttributes)) {
+                if ($check) { Assert-That ($check.signal -in 'resource', 'span', 'metric', 'log') "Unknown signal '$($check.signal)' in $name." }
+            }
+        }
+        $text = Get-Content -LiteralPath $file.FullName -Raw
+        foreach ($line in @($text -split "`n" | Where-Object { $_.Trim() })) {
+            $envelope = $line | ConvertFrom-Json -AsHashtable -Depth 64
+            Assert-That (@($envelope.Keys | Where-Object { $_ -in 'resourceSpans', 'resourceMetrics', 'resourceLogs' }).Count -eq 1) 'Each line must hold exactly one OTLP envelope.'
+        }
+        foreach ($match in [regex]::Matches($text, '(?i)(?:https?://|@)([a-z0-9.-]+\.[a-z]{2,})')) {
+            Assert-That ($match.Groups[1].Value -match '(?i)(\.invalid|\.example|\.test|(^|\.)example\.(com|org|net))$') "Fixture $($file.Name) names a non-reserved host $($match.Groups[1].Value)."
+        }
+    }
+}
+
+Test-Case 'Replay gives each run fresh correlated IDs, current timestamps, and its own provenance' {
+    $first = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId ('a' * 32))
+    $second = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId ('b' * 32))
+    $firstSpans = @($first[0].Envelopes | Where-Object { $_.Contains('resourceSpans') })[0].resourceSpans[0].scopeSpans[0].spans
+    $secondSpans = @($second[0].Envelopes | Where-Object { $_.Contains('resourceSpans') })[0].resourceSpans[0].scopeSpans[0].spans
+    Assert-That ($firstSpans[0].traceId -ne $secondSpans[0].traceId) 'Two runs reused a trace ID.'
+    Assert-That (-not @($firstSpans | Where-Object { $_.traceId -ne $firstSpans[0].traceId })) 'Spans of one trace must keep one trace ID.'
+    $root = $firstSpans | Where-Object { -not $_.parentSpanId }
+    Assert-That (-not @($firstSpans | Where-Object { $_.parentSpanId -and $_.parentSpanId -ne $root.spanId })) 'Parent links must follow the rewritten span IDs.'
+    $nowNs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000000L
+    Assert-That ([Math]::Abs([long]$root.endTimeUnixNano - $nowNs) -lt 60000000000L) 'The newest record must be moved to the current time.'
+    $resource = @($first[0].Envelopes[0].resourceSpans[0].resource.attributes)
+    Assert-That (@($resource | Where-Object { $_.key -eq 'copilot_insights.config.version' -and $_.value.stringValue -eq "replay-$('a' * 32)-synthetic-0.0.0-local" }).Count -eq 1) 'Missing replay provenance.'
+    Assert-That (@($resource | Where-Object { $_.key -eq 'session.id' -and $_.value.stringValue -like '*-aaaaaaaaaaaa' }).Count -eq 1) 'Session IDs must be unique to the run.'
+}
+
+Test-Case 'Replay comparison fails when excluded records, fields, or canaries reach the output' {
+    $runId = 'c' * 32
+    $prepared = @(& $replayScript -Expectation local -Fixture $syntheticFixture -PrepareOnly -RunId $runId)
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) "copilot-insights-replay-$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    try {
+        $output = Join-Path $temporary 'telemetry.jsonl'
+        $metricsOutput = Join-Path $temporary 'metrics.jsonl'
+        # Unfiltered input stands in for a broken pipeline that passes everything through.
+        [IO.File]::WriteAllText($output, (@($prepared[0].Envelopes | Where-Object { -not $_.Contains('resourceMetrics') } | ForEach-Object { $_ | ConvertTo-Json -Depth 64 -Compress }) -join "`n") + "`n")
+        [IO.File]::WriteAllText($metricsOutput, (@($prepared[0].Envelopes | Where-Object { $_.Contains('resourceMetrics') } | ForEach-Object { $_ | ConvertTo-Json -Depth 64 -Compress }) -join "`n") + "`n")
+        $message = $null
+        try {
+            & $replayScript -Expectation local -Fixture $syntheticFixture -SkipSend -RunId $runId -OutputPath $output -MetricsPath $metricsOutput -TimeoutSeconds 0 -SettleSeconds 0 6>$null
+        } catch { $message = $_.Exception.Message }
+        Assert-That ($message -match 'did not match') 'A pass-through pipeline must fail the replay comparison.'
+    } finally { Remove-Item -LiteralPath $temporary -Recurse -Force }
+}
+
+Test-Case 'The sanitizer replaces IDs, names, paths, models, and content while keeping correlation' {
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) "copilot-insights-sanitize-$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    try {
+        $trace = 'f3' * 16; $root = '9a' * 8; $child = '7c' * 8
+        $attribute = { param($key, $value) @{ key = $key; value = @{ stringValue = $value } } }
+        $recording = @{ resourceSpans = @(@{
+                    resource   = @{ attributes = @((& $attribute 'session.id' 'b5f0c1d2-real-window-id'), (& $attribute 'host.name' 'LAPTOP-REAL'), (& $attribute 'service.version' '0.99.0')) }
+                    scopeSpans = @(@{ scope = @{ name = 'copilot-chat' }; spans = @(
+                                @{ traceId = $trace; spanId = $root; name = 'invoke_agent Private Agent'; startTimeUnixNano = '1800000000000000000'; endTimeUnixNano = '1800000005000000000'
+                                    attributes = @((& $attribute 'gen_ai.operation.name' 'invoke_agent'), (& $attribute 'copilot_chat.mode_name' 'Private Agent Name'),
+                                        (& $attribute 'gen_ai.agent.name' 'GitHub Copilot Chat'), (& $attribute 'gen_ai.conversation.id' 'real-conversation'),
+                                        (& $attribute 'gen_ai.request.model' 'private-model-alias'), (& $attribute 'gen_ai.input.messages' 'hello')) }
+                                @{ traceId = $trace; spanId = $child; parentSpanId = $root; name = 'execute_tool private_tool'; startTimeUnixNano = '1800000001000000000'; endTimeUnixNano = '1800000002000000000'
+                                    status = @{ code = 2; message = 'C:\Users\someone\secret.txt not found' }
+                                    attributes = @((& $attribute 'gen_ai.operation.name' 'execute_tool'), (& $attribute 'gen_ai.tool.name' ('ab' * 32)),
+                                        (& $attribute 'gen_ai.conversation.id' 'real-conversation'), (& $attribute 'github.copilot.tool.parameters.file_path' 'C:\Users\someone\secret.txt'),
+                                        (& $attribute 'gen_ai.tool.call.arguments' '{"q":1}'), (& $attribute 'error.type' 'timeout')) })
+                        })
+                }) }
+        $recordingPath = Join-Path $temporary 'recording.jsonl'
+        $outputPath = Join-Path $temporary 'sanitized.jsonl'
+        [IO.File]::WriteAllText($recordingPath, ($recording | ConvertTo-Json -Depth 64 -Compress) + "`n")
+        & $sanitizeScript -Path $recordingPath -OutputPath $outputPath 6>$null
+        $text = Get-Content -LiteralPath $outputPath -Raw
+        foreach ($secret in 'b5f0c1d2', 'LAPTOP-REAL', 'Private Agent', 'real-conversation', 'private-model-alias', 'private_tool', 'someone', 'hello', ('ab' * 32), $trace, $root) {
+            Assert-That (-not $text.Contains($secret)) "The sanitizer kept '$secret'."
+        }
+        $sanitized = $text | ConvertFrom-Json -AsHashtable -Depth 64
+        $resultSpans = $sanitized.resourceSpans[0].scopeSpans[0].spans
+        $values = { param($span) $map = @{}; foreach ($a in $span.attributes) { $map[$a.key] = $a.value.stringValue }; $map }
+        $agent = & $values $resultSpans[0]; $tool = & $values $resultSpans[1]
+        Assert-That ($resultSpans[1].parentSpanId -eq $resultSpans[0].spanId -and $resultSpans[1].traceId -eq $resultSpans[0].traceId) 'Correlation was lost.'
+        Assert-That ($agent['gen_ai.conversation.id'] -eq $tool['gen_ai.conversation.id'] -and $agent['gen_ai.conversation.id'] -match '^conv-[0-9a-f]{32}$') 'Conversation IDs must map consistently.'
+        Assert-That ($agent['gen_ai.agent.name'] -eq 'GitHub Copilot Chat' -and $agent['copilot_chat.mode_name'] -eq 'example-mode-1') 'Public names are kept, private names mapped.'
+        Assert-That ($agent['gen_ai.request.model'] -eq 'example-model-1' -and $agent['gen_ai.input.messages'] -eq 'CANARY-content') 'Models are mapped and content becomes a canary.'
+        Assert-That ($tool['github.copilot.tool.parameters.file_path'] -eq 'redacted' -and $tool['error.type'] -eq 'timeout') 'Paths are redacted; identifier-like enums are kept.'
+        Assert-That ($tool['gen_ai.tool.name'] -match '^0+1$' -and $tool['gen_ai.tool.name'].Length -eq 64) 'Hashes map to synthetic hex of the same length.'
+        Assert-That ($resultSpans[0].name -eq 'invoke_agent example' -and $resultSpans[1].status.message -eq 'CANARY-content') 'Span names and status messages are replaced.'
+        Assert-That ($resultSpans[0].startTimeUnixNano -eq '1767225600000000000') 'The recording must start at the fixed fixture epoch.'
+        Assert-That ((& $values @{ attributes = $sanitized.resourceSpans[0].resource.attributes })['service.version'] -eq '0.99.0') 'Client versions are public and kept.'
+    } finally { Remove-Item -LiteralPath $temporary -Recurse -Force }
 }
 
 if ($failures) { throw "$failures of $tests verification payload contract tests failed." }

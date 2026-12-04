@@ -2,7 +2,9 @@
 #   --config=base.yaml --config=local.yaml       (localhost quick start, no authentication)
 #   --config=base.yaml --config=azure.yaml       (authenticated ingestion, Azure Monitor export)
 #   --config=base.yaml --config=forwarder.yaml   (participant machine: filter, then forward with a token)
+#   --config=base.yaml --config=direct-azure.yaml (participant machine: filter, then export to Application Insights)
 # Profiles add exporters, extensions, and listener settings only, so every deployment applies the same filters.
+# Overlays layer on a profile: windowgate.yaml (desktop forwarder only) passes only registered project windows.
 
 extensions:
   health_check:
@@ -21,21 +23,29 @@ processors:
     limit_percentage: 80
     spike_limit_percentage: 25
 
+  # A project from client resource attributes is never trusted. Only the window gate (windowgate.yaml) sets it,
+  # after this processor, from a window the companion registered on the same device.
+  resource/client-project:
+    attributes:
+      - key: copilot_insights.project.id
+        action: delete
+
   # Drops whole records that are outside the data contract. Errors drop the batch instead of passing it through.
   filter/allowlist:
     error_mode: propagate
     traces:
       span:
-        - 'attributes["gen_ai.operation.name"] != "invoke_agent" and attributes["gen_ai.operation.name"] != "chat" and attributes["gen_ai.operation.name"] != "execute_tool"'
+        - 'attributes["gen_ai.operation.name"] != "invoke_agent" and attributes["gen_ai.operation.name"] != "chat" and attributes["gen_ai.operation.name"] != "execute_tool" and attributes["gen_ai.operation.name"] != "execute_hook"'
       spanevent:
         - 'true'
     metrics:
       metric:
         - 'not IsMatch(name, "^(gen_ai[.]client[.]operation[.]duration|gen_ai[.]client[.]token[.]usage|copilot_chat[.](tool[.]call[.]count|tool[.]call[.]duration|agent[.]invocation[.]duration|agent[.]turn[.]count|session[.]count|time_to_first_token|user[.]feedback[.]count|edit[.]acceptance[.]count|chat_edit[.]outcome[.]count))$")'
-    # Feedback events are the only log records without an equivalent span or metric.
+    # Feedback events are the only Copilot log records without an equivalent span or metric. The companion's heartbeat
+    # reports collection status per window, with fixed status codes only.
     logs:
       log_record:
-        - 'attributes["event.name"] != "copilot_chat.user.feedback" and attributes["event.name"] != "copilot_chat.edit.feedback"'
+        - 'attributes["event.name"] != "copilot_chat.user.feedback" and attributes["event.name"] != "copilot_chat.edit.feedback" and attributes["event.name"] != "copilot_insights.heartbeat"'
 
   # Keeps only allow-listed attributes on the records that remain, then replaces any string value that is not
   # identifier-like (for example an email address, path, URL, or free text) with "redacted".
@@ -44,14 +54,19 @@ processors:
     trace_statements:
       - context: resource
         statements: &resource_statements
-          - keep_keys(attributes, ["service.name", "service.version", "session.id", "copilot_insights.organization.id", "copilot_insights.cohort.id", "copilot_insights.config.version", "copilot_insights.rollout.ring"])
+          - keep_keys(attributes, ["service.name", "service.version", "session.id", "copilot_insights.organization.id", "copilot_insights.project.id", "copilot_insights.cohort.id", "copilot_insights.config.version", "copilot_insights.rollout.ring"])
           - &validate_values 'replace_all_patterns(attributes, "value", "(?s)^(?:[^A-Za-z0-9].*|.*[^A-Za-z0-9 _.:/+-].*|.*://.*|.{129,})$$", "redacted")'
       - context: scope
         statements: &scope_statements
           - keep_keys(attributes, [])
       - context: span
         statements:
-          - keep_keys(attributes, ["gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.agent.name", "gen_ai.conversation.id", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.response.finish_reasons", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens", "gen_ai.tool.name", "gen_ai.tool.type", "gen_ai.tool.call.id", "github.copilot.agent.type", "github.copilot.tool.parameters.edit_type", "github.copilot.tool.parameters.skill_name", "github.copilot.tool.parameters.mcp_server_name_hash", "github.copilot.tool.parameters.mcp_tool_name", "copilot_chat.turn_count", "copilot_chat.time_to_first_token", "error.type"])
+          # A custom agent's own name can contain customer or project details. With CI_AGENT_NAME_KEY set, it is
+          # replaced by SHA256(key + ":" + name), lowercase hex, a keyed pseudonym; otherwise, and for every other
+          # agent type, it is removed. Built-in agents keep gen_ai.agent.name. The key must be letters and digits.
+          - 'set(attributes["copilot_chat.mode_name"], SHA256(Concat(["${env:CI_AGENT_NAME_KEY:-}", ":", attributes["copilot_chat.mode_name"]], ""))) where attributes["github.copilot.agent.type"] == "custom" and IsString(attributes["copilot_chat.mode_name"]) and "${env:CI_AGENT_NAME_KEY:-}" != ""'
+          - 'delete_key(attributes, "copilot_chat.mode_name") where attributes["github.copilot.agent.type"] != "custom" or "${env:CI_AGENT_NAME_KEY:-}" == ""'
+          - keep_keys(attributes, ["gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.agent.name", "gen_ai.conversation.id", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.response.finish_reasons", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.reasoning.output_tokens", "gen_ai.tool.name", "gen_ai.tool.type", "gen_ai.tool.call.id", "github.copilot.agent.type", "copilot_chat.mode_name", "copilot_chat.hook_type", "github.copilot.hook.decision", "github.copilot.tool.parameters.edit_type", "github.copilot.tool.parameters.skill_name", "github.copilot.tool.parameters.mcp_server_name_hash", "github.copilot.tool.parameters.mcp_tool_name", "copilot_chat.turn_count", "copilot_chat.time_to_first_token", "error.type"])
           - *validate_values
           # Span names embed model and tool names; the operation attribute is the reviewed equivalent.
           - set(name, attributes["gen_ai.operation.name"])
@@ -63,9 +78,10 @@ processors:
         statements: *scope_statements
       - context: log
         statements:
-          - keep_keys(attributes, ["event.name", "rating", "outcome", "language_id", "edit_surface", "participant", "conversation_id", "gen_ai.conversation.id"])
+          - keep_keys(attributes, ["event.name", "rating", "outcome", "language_id", "edit_surface", "participant", "conversation_id", "gen_ai.conversation.id", "state", "reason", "companion.version"])
           - *validate_values
-          - set(body, "")
+          # The body is replaced by the event name: Application Insights rejects a log record with an empty message.
+          - set(body, attributes["event.name"])
     metric_statements:
       - context: resource
         statements: *resource_statements
@@ -94,10 +110,10 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, filter/allowlist, transform/allowlist, resource/organization, batch]
+      processors: [memory_limiter, resource/client-project, filter/allowlist, transform/allowlist, resource/organization, batch]
