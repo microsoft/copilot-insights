@@ -6,9 +6,9 @@
   "license": "MIT",
   "engines": { "node": ">=24" },
   "dependencies": {
-    "@azure/msal-browser": "5.27.0",
+    "@azure/msal-browser": "5.30.0",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "jose": "6.2.14",
+    "jose": "6.2.18",
     "zod": "4.6.7"
   },
   "scripts": {
@@ -18,7 +18,7 @@
     "typecheck": "tsc -p . && tsc -p web --noEmit"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "typescript": "7.0.2"
   }
 }
