@@ -80,7 +80,8 @@ processors:
         statements:
           - keep_keys(attributes, ["event.name", "rating", "outcome", "language_id", "edit_surface", "participant", "conversation_id", "gen_ai.conversation.id", "state", "reason", "companion.version"])
           - *validate_values
-          - set(body, "")
+          # The body is replaced by the event name: Application Insights rejects a log record with an empty message.
+          - set(body, attributes["event.name"])
     metric_statements:
       - context: resource
         statements: *resource_statements

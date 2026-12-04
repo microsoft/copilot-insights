@@ -114,7 +114,7 @@ Window-scoped collection needs the slim forwarder (`otelcol-ci`); `otelcol-contr
 | `unsupported-harness` | The Copilot build exports in a way the companion does not manage, or, in `projectWindows` mode with the Agent Host in use, Copilot's session state cannot be read (`session-state`) |
 | `restart-required` | The companion wrote Agent Host settings, which the Agent Host reads only when VS Code starts, and no Agent Host record has reached the gate since. Without the gate (`allWindows`), an extension host started after the write counts as the restart, so a window reload can clear it early |
 | `forwarder-down` | No healthy forwarder for more than 60 seconds |
-| `export-failing` | The forwarder's export failures grew over the last 5 minutes while nothing was sent |
+| `export-failing` | The forwarder's export failures grew over the last 5 minutes while nothing was sent. With `directAzure`, the Azure Monitor exporter sends in the background and counts every record it hands over as sent, including items Application Insights rejects inside an accepted batch; it exposes no count of those, so neither this state nor `dropped.exportFailed` can see them |
 | `active` | Otherwise (`reason` `capture-on` when you turned content or identity capture on) |
 
 The companion-supervised forwarder adds the [`telemetry.yaml`](../collector/config/telemetry.yaml) overlay, which serves the Collector's own metrics on `127.0.0.1:4321` so the companion can read `otelcol_exporter_sent_*` and `otelcol_exporter_send_failed_*`. When collection is on, each window also sends the [heartbeat](data-contract.md#reference-allow-lists) through the forwarder.

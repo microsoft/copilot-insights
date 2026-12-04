@@ -57,21 +57,34 @@ $forwarder = Start-Process -FilePath $Collector -PassThru -ArgumentList @(
 try {
     $payloads = & (Join-Path $root 'scripts' 'verify.ps1') -PayloadOnly
     $canary = ($payloads | ConvertTo-Json -Depth 32 -Compress) -replace '^.*?(CANARY-[a-f0-9]{32}).*$', '$1'
+    # The companion's heartbeat, as it builds it: an event name and status codes, no body.
+    $now = "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())000000"
+    $text = { param($key, $value) @{ key = $key; value = @{ stringValue = $value } } }
+    $heartbeat = @{ resourceLogs = @(@{
+        resource = @{ attributes = @((& $text 'service.name' 'copilot-insights-companion'), (& $text 'service.version' '0.0.0-test'), (& $text 'session.id' 'window-direct')) }
+        scopeLogs = @(@{ scope = @{ name = 'copilot-insights-companion' }; logRecords = @(@{
+            timeUnixNano = $now; observedTimeUnixNano = $now; severityNumber = 9; severityText = 'INFO'
+            attributes = @((& $text 'event.name' 'copilot_insights.heartbeat'), (& $text 'state' 'active'), (& $text 'companion.version' '0.0.0-test')) }) })
+    }) }
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do { Start-Sleep -Milliseconds 500; $healthy = try { (Invoke-WebRequest 'http://127.0.0.1:13139/' -SkipHttpErrorCheck -TimeoutSec 2).StatusCode -eq 200 } catch { $false } } while (-not $healthy -and (Get-Date) -lt $deadline)
     Assert-That $healthy 'The direct profile starts with a connection string from the environment'
-    foreach ($signal in @(@{ Path = 'v1/traces'; Body = $payloads.Traces }, @{ Path = 'v1/metrics'; Body = $payloads.Metrics }, @{ Path = 'v1/logs'; Body = $payloads.Logs })) {
+    foreach ($signal in @(@{ Path = 'v1/traces'; Body = $payloads.Traces }, @{ Path = 'v1/metrics'; Body = $payloads.Metrics }, @{ Path = 'v1/logs'; Body = $payloads.Logs }, @{ Path = 'v1/logs'; Body = $heartbeat })) {
         $response = Invoke-WebRequest -Method Post -Uri "http://127.0.0.1:4329/$($signal.Path)" -ContentType 'application/json' -Body ($signal.Body | ConvertTo-Json -Depth 32 -Compress) -SkipHttpErrorCheck
         Assert-That ($response.StatusCode -eq 200) "Forwarder accepted $($signal.Path)"
     }
     do { Start-Sleep -Milliseconds 500; $text = if (Test-Path -LiteralPath $capture) { Get-Content -LiteralPath $capture -Raw } else { '' } }
-    while (-not ($text.Contains('"execute_hook"') -and $text.Contains('copilot_chat.user.feedback') -and $text.Contains('gen_ai.client.token.usage')) -and (Get-Date) -lt $deadline)
+    while (-not ($text.Contains('"execute_hook"') -and $text.Contains('copilot_chat.user.feedback') -and $text.Contains('copilot_insights.heartbeat') -and $text.Contains('gen_ai.client.token.usage')) -and (Get-Date) -lt $deadline)
     Start-Sleep -Seconds 2
     $text = Get-Content -LiteralPath $capture -Raw
     Assert-That ($text.Contains($instrumentationKey)) 'Envelopes reached the stand-in ingestion endpoint for the configured resource'
     foreach ($name in 'invoke_agent', 'chat', 'execute_tool', 'execute_hook', 'copilot_chat.user.feedback', 'gen_ai.client.token.usage') {
         Assert-That ($text.Contains("`"$name`"")) "Approved record $name was exported"
     }
+    # Application Insights rejects a MessageData item without a message; the exporter counts it as sent anyway.
+    $messages = @($text -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json -Depth 32 } | Where-Object { $_.data.baseType -eq 'MessageData' })
+    Assert-That ($messages.Count -ge 2 -and -not ($messages | Where-Object { -not $_.data.baseData.message })) 'Every log record is exported with a non-empty message'
+    Assert-That ([bool]($messages | Where-Object { $_.data.baseData.message -eq 'copilot_insights.heartbeat' -and $_.data.baseData.properties.state -eq 'active' })) 'The companion heartbeat is exported with its event name and state'
     Assert-That ($text.Contains('contoso-direct')) 'The configured organization is set on exported records'
     Assert-That (-not $text.Contains('CANARY-')) "No excluded canary value was exported ($canary)"
     Assert-That (-not $text.Contains('example.unapproved.metric')) 'Unapproved metrics were not exported'

@@ -449,7 +449,7 @@ Assert-True ($inputPoint.count -eq '1' -and $inputPoint.sum -eq 1200 -and $outpu
 $logRecords = @($logBatches | ForEach-Object { $_.resourceLogs } | ForEach-Object { $_.scopeLogs } | ForEach-Object { $_.logRecords })
 $logBodies = @($logRecords | ForEach-Object { $body = Get-OptionalProperty $_ 'body'; if ($body) { Get-OptionalProperty $body 'stringValue' } })
 Assert-True ($logRecords.Count -eq 1) "Only approved events kept ($($logRecords.Count) log record)"
-Assert-True (-not ($logBodies | Where-Object { $_ })) 'Log bodies cleared'
+Assert-True ($logBodies.Count -eq $logRecords.Count -and -not ($logRecords | Where-Object { (Get-OptionalProperty (Get-OptionalProperty $_ 'body') 'stringValue') -ne (Get-AttributeValue $_.attributes 'event.name').stringValue })) 'Log bodies replaced by the event name'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'event.name').stringValue -eq 'copilot_chat.user.feedback') 'Feedback event name preserved'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'rating').stringValue -eq 'negative') 'Feedback event rating preserved'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'conversation_id').stringValue -eq $conversationId) 'Feedback correlation uses the published emitter conversation_id attribute'

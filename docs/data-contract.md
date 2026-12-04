@@ -12,7 +12,7 @@ On October 2, 2026, the verification fixture's signal names and metric kinds wer
 | `gen_ai.client.operation.duration` | Histogram, seconds | Preserve histogram shape/unit; inspect in Aspire, not added to span totals |
 | `gen_ai.client.token.usage` | Histogram, tokens | Preserve separate `gen_ai.token.type` input/output observations; not additional model calls |
 | `copilot_chat.tool.call.count`, `copilot_chat.user.feedback.count` | Counters | Preserve cumulative monotonic OTLP Sums; do not sum repeated cumulative samples as new activity |
-| `copilot_chat.user.feedback` | Event carried as an OTLP log record | Keep allowed attributes, clear the body; not a portal review decision |
+| `copilot_chat.user.feedback` | Event carried as an OTLP log record | Keep allowed attributes, replace the body with the event name; not a portal review decision |
 | `execute_hook` | Documented span | Keep the hook type, decision, and error type only; hook commands, input, and output are dropped |
 | `gen_ai.client.inference.operation.details` | Documented event | Deliberately excluded by this project's narrower privacy contract |
 
@@ -51,7 +51,7 @@ Everything not listed here is dropped. Scope attributes are always removed.
 | Resource (all signals) | Not applicable | `service.name`, `service.version`, `session.id`, `copilot_insights.organization.id` (always set by the central collector), `copilot_insights.project.id` (set only by the window gate), `copilot_insights.cohort.id`, `copilot_insights.config.version`, `copilot_insights.rollout.ring` |
 | Spans | Operations `invoke_agent`, `chat`, `execute_tool`, and `execute_hook`. Span names are replaced by the operation name; span events and status messages are removed. | Operation, provider, agent name and type, custom agent name as a keyed hash (below), conversation ID, request and response model, finish reasons, input, output, cache, and reasoning token counts, tool name, type, and call ID, hook type and decision, edit type, skill name, hashed MCP server name, MCP tool name, turn count, time to first token, error type |
 | Metrics | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, and the `copilot_chat.` metrics for tool call count and duration, agent invocation duration, agent turn count, session count, time to first token, user feedback count, edit acceptance count, and chat edit outcome count | Operation, provider, agent name, request and response model, token type, tool name, `success`, `rating`, edit source, edit outcome, language ID, error type |
-| Log events | `copilot_chat.user.feedback` and `copilot_chat.edit.feedback`, and the companion's `copilot_insights.heartbeat` (below). Bodies are cleared. | `event.name`, `rating`, `outcome`, `language_id`, `edit_surface`, `participant`, `conversation_id`, `gen_ai.conversation.id`, and for the heartbeat `state`, `reason`, `companion.version` |
+| Log events | `copilot_chat.user.feedback` and `copilot_chat.edit.feedback`, and the companion's `copilot_insights.heartbeat` (below). Bodies are replaced by the event name, because Application Insights rejects a log record without a message. | `event.name`, `rating`, `outcome`, `language_id`, `edit_surface`, `participant`, `conversation_id`, `gen_ai.conversation.id`, and for the heartbeat `state`, `reason`, `companion.version` |
 
 Copilot emits other log events, such as inference details, tool calls, and agent turns, but they describe the same operations as the spans. Keeping them would invite double counting, so only feedback events, which have no span equivalent, pass.
 
