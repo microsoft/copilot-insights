@@ -1,0 +1,45 @@
+{
+  "description": "Synthetic export in the shape the Agent Host (Copilot harness) produced on VS Code 1.148: no session.id on the resource; the Copilot session id as gen_ai.conversation.id on some spans; a prompt-derived session title and URI; session start-up and provider timing spans. Not a recording.",
+  "expectations": {
+    "local": {
+      "description": "base.yaml + local.yaml: core operations pass, timing spans and the title never do.",
+      "spans": ["execute_tool", "invoke_agent"],
+      "metrics": [],
+      "logs": [],
+      "present": [
+        { "signal": "span", "where": { "gen_ai.operation.name": "execute_tool" }, "attribute": "gen_ai.tool.name", "value": "read_file" },
+        { "signal": "span", "where": { "gen_ai.operation.name": "invoke_agent" }, "attribute": "gen_ai.conversation.id", "value": "{conversation:0f3a6c1e-2b4d-4e8f-9a10-1c2d3e4f5a6b}" }
+      ],
+      "absentAttributes": [
+        { "signal": "span", "attribute": "vscode.agent_host.session.title" },
+        { "signal": "span", "attribute": "vscode.agent_host.session.uri" },
+        { "signal": "resource", "attribute": "service.namespace" },
+        { "signal": "resource", "attribute": "copilot_insights.project.id" }
+      ],
+      "absentText": ["CANARY-"]
+    },
+    "windowgate": {
+      "description": "base.yaml + local.yaml + windowgate.yaml with the session registered and claimed by a window: the tool span takes the session from its trace; both carry the project and the claiming window's id.",
+      "sessions": [{ "id": "{conversation:0f3a6c1e-2b4d-4e8f-9a10-1c2d3e4f5a6b}", "project": "contoso.alpha", "windowId": "{session:window-fixture}" }],
+      "spans": ["execute_tool", "invoke_agent"],
+      "metrics": [],
+      "logs": [],
+      "present": [
+        { "signal": "resource", "attribute": "copilot_insights.project.id", "value": "contoso.alpha" },
+        { "signal": "resource", "attribute": "session.id", "value": "{session:window-fixture}" },
+        { "signal": "span", "where": { "gen_ai.operation.name": "execute_tool" }, "attribute": "gen_ai.tool.name", "value": "read_file" }
+      ],
+      "absentAttributes": [
+        { "signal": "span", "attribute": "vscode.agent_host.session.title" }
+      ],
+      "absentText": ["CANARY-"]
+    },
+    "windowgate-unregistered": {
+      "description": "base.yaml + local.yaml + windowgate.yaml with no session registered: nothing leaves the device.",
+      "spans": [],
+      "metrics": [],
+      "logs": [],
+      "absentText": ["CANARY-", "read_file"]
+    }
+  }
+}

@@ -50,5 +50,114 @@ jobs:
           Container image (linux/amd64, with provenance and SBOM attestations): \`$image:$version\`
 
           It runs the collector, the insights portal, and the admin MCP server; \`COPILOT_INSIGHTS_ROLE\` (\`all\`, \`collector\`, or \`portal\`) selects what a container runs. To use it with the Azure template, import it into the deployment's registry; see [Deploy from your checkout](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/infrastructure.md#deploy-from-your-checkout).
+
+          The project companion (\`copilot-insights-project-$version.vsix\`) and the desktop forwarder (\`otelcol-ci-<target>\`) are attached with SHA-256 files and an SBOM. Distribute the VSIX unchanged; see [client setup](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/client-setup.md#install-the-companion).
           EOF
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes --notes-file notes.md
+
+  forwarder:
+    name: Build the desktop forwarder
+    needs: image
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [win32-x64, win32-arm64, darwin-x64, darwin-arm64, linux-x64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: collector/components/go.mod
+          cache: false
+
+      - name: Test the forwarder's own components
+        working-directory: collector/components
+        run: go test -count=1 ./...
+
+      - name: Build otelcol-ci for ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          $binary = ./scripts/build-forwarder.ps1 -Target ${{ matrix.target }} | Select-Object -Last 1
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $binary ("dist/otelcol-ci-${{ matrix.target }}" + $(if ('${{ matrix.target }}' -like 'win32-*') { '.exe' } else { '' }))
+
+      # Authenticode signing (win32) and notarization (darwin) use the maintainers' signing service and must be added
+      # here, in a protected environment, before a stable release. The companion verifies every download against the
+      # SHA-256 values compiled into it either way.
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: forwarder-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  companion:
+    name: Package the companion and attach release assets
+    needs: forwarder
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: forwarder-*
+          merge-multiple: true
+          path: dist
+
+      - name: Test and package the companion with the forwarder checksums
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $manifest = Get-Content extensions/project-context/package.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $version) { throw "extensions/project-context/package.json version $($manifest.version) does not match tag $env:GITHUB_REF_NAME." }
+          npm --prefix extensions/project-context ci --ignore-scripts --no-audit --no-fund
+          ./scripts/package-companion.ps1 -ForwarderDirectory dist -Release $version -OutputPath "dist/copilot-insights-project-$version.vsix"
+          npm --prefix extensions/project-context test
+          Push-Location dist
+          foreach ($file in Get-ChildItem -Filter 'otelcol-ci-*' | Where-Object Extension -ne '.sha256') {
+            "$((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant())  $($file.Name)" | Set-Content "$($file.Name).sha256"
+          }
+          Pop-Location
+
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: dist
+          format: spdx-json
+          output-file: dist/copilot-insights-desktop.sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attach the companion, forwarder, checksums, and SBOM to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: companion-vsix
+          path: dist/copilot-insights-project-*.vsix
+          if-no-files-found: error
+
+  marketplace:
+    name: Publish the companion to the Visual Studio Marketplace
+    needs: companion
+    # Maintainers enable this after creating the publisher and the protected environment with its token.
+    if: vars.MARKETPLACE_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: marketplace
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: companion-vsix
+          path: dist
+
+      - name: Publish the exact released VSIX
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx --yes @vscode/vsce@4.1.1 publish --packagePath dist/copilot-insights-project-*.vsix

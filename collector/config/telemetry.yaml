@@ -1,0 +1,15 @@
+# Internal metrics overlay for a companion-supervised forwarder.
+#   --config=base.yaml --config=forwarder.yaml --config=telemetry.yaml
+# Serves the Collector's own metrics (Prometheus text) on loopback so the companion can tell whether exports succeed
+# (otelcol_exporter_sent_* and otelcol_exporter_send_failed_*) and how the window gate is doing. No telemetry content
+# is exposed. The forwarder profile alone keeps internal metrics off, so scripts/setup-client.ps1 is unaffected.
+service:
+  telemetry:
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: ${env:CI_METRICS_PORT:-4321}

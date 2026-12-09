@@ -21,6 +21,11 @@ Required for remote delivery. Selects the ingestion tenant without changing the 
 .PARAMETER PayloadOnly
 Return the synthetic OTLP payloads for offline contract tests without contacting a collector or Azure.
 The returned payloads include deliberate privacy-test canaries and rejected-record controls.
+
+.PARAMETER ControlEndpoint
+Window-scoped mode: the window gate control API of a forwarder running base.yaml with windowgate.yaml. The script
+registers its window with -Project, also sends a canary from a window it never registers, and checks after -HoldSeconds
+that the canary was dropped on the device. Run the forwarder with a short CI_WINDOWGATE_HOLD to keep this fast.
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +37,11 @@ param(
     [string] $AccessTokenScope,
     [string] $TenantId,
     [int] $TimeoutSeconds = 30,
-    [switch] $PayloadOnly
+    [switch] $PayloadOnly,
+    [string] $ControlEndpoint,
+    [string] $ControlToken,
+    [string] $Project = 'contoso.alpha',
+    [int] $HoldSeconds = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,6 +96,7 @@ $resource = @{
         New-StringAttribute 'session.id' "session-$runId"
         New-StringAttribute 'copilot_insights.config.version' $configVersion
         New-StringAttribute 'copilot_insights.organization.id' "$canary-forged-organization"
+        New-StringAttribute 'copilot_insights.project.id' "$canary-forged-project"
         New-StringAttribute 'copilot_insights.cohort.id' "$canary;not-an-identifier"
         New-StringAttribute 'host.name' "$canary-host"
         New-StringAttribute 'process.user.name' "$canary-os-user"
@@ -153,8 +163,12 @@ $traces = @{
                             startTimeUnixNano = Get-TimeNs -2200; endTimeUnixNano = Get-TimeNs -2100
                             attributes = @(
                                 New-StringAttribute 'gen_ai.operation.name' 'execute_hook'
+                                New-StringAttribute 'gen_ai.conversation.id' $conversationId
+                                New-StringAttribute 'copilot_chat.hook_type' 'PreToolUse'
+                                New-StringAttribute 'github.copilot.hook.decision' 'allow'
                                 New-StringAttribute 'copilot_chat.hook_command' "$canary-hook-command"
                                 New-StringAttribute 'copilot_chat.hook_input' "$canary-hook-input"
+                                New-StringAttribute 'copilot_chat.hook_output' "$canary-hook-output"
                             )
                         }
                     )
@@ -303,6 +317,39 @@ if ($remote) {
     Assert-True $healthy "Collector health endpoint responded ($HealthEndpoint)"
 }
 
+$gated = -not [string]::IsNullOrWhiteSpace($ControlEndpoint)
+$unregisteredWindow = "session-$runId-unregistered"
+function Invoke-Control([string] $method, [string] $path, $body) {
+    $parameters = @{ Method = $method; Uri = '{0}{1}' -f $ControlEndpoint.TrimEnd('/'), $path; Headers = @{ 'X-Copilot-Insights-Token' = $ControlToken }; SkipHttpErrorCheck = $true; TimeoutSec = 10 }
+    if ($null -ne $body) { $parameters.Body = $body | ConvertTo-Json -Compress; $parameters.ContentType = 'application/json' }
+    $response = Invoke-WebRequest @parameters
+    if ($response.StatusCode -ne 204) { throw "FAIL  Window gate control API $method $path returned HTTP $($response.StatusCode)" }
+}
+if ($gated) {
+    Invoke-Control 'PUT' "/v1/windows/session-$runId" @{ project = $Project; startTime = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - 60000; ttlSeconds = 300 }
+    Write-Pass "Registered window session-$runId with project '$Project'"
+    $unregistered = @{ resourceSpans = @(@{
+                resource   = @{ attributes = @((New-StringAttribute 'service.name' 'copilot-chat'), (New-StringAttribute 'session.id' $unregisteredWindow), (New-StringAttribute 'copilot_insights.config.version' $configVersion)) }
+                scopeSpans = @(@{ scope = $scope; spans = @(@{
+                                traceId = (New-HexId 16); spanId = (New-HexId 8); name = 'invoke_agent copilot'; kind = 1; startTimeUnixNano = Get-TimeNs -1000; endTimeUnixNano = Get-TimeNs 0
+                                attributes = @((New-StringAttribute 'gen_ai.operation.name' 'invoke_agent'), (New-StringAttribute 'gen_ai.agent.name' "$canary-unregistered-window"))
+                            }) })
+            }) }
+    $response = Invoke-WebRequest -Method Post -Uri ('{0}/v1/traces' -f $Endpoint.TrimEnd('/')) -ContentType 'application/json' -Body ($unregistered | ConvertTo-Json -Depth 32 -Compress) -SkipHttpErrorCheck -TimeoutSec 30
+    Assert-True ($response.StatusCode -eq 200) 'Forwarder accepted a record from an unregistered window'
+    # An Agent Host session nobody registered: no session.id, only the Copilot session id, and a prompt-derived title.
+    $unregisteredSession = @{ resourceSpans = @(@{
+                resource   = @{ attributes = @((New-StringAttribute 'service.name' 'github-copilot'), (New-StringAttribute 'copilot_insights.config.version' $configVersion)) }
+                scopeSpans = @(@{ scope = $scope; spans = @(@{
+                                traceId = (New-HexId 16); spanId = (New-HexId 8); name = 'invoke_agent'; kind = 1; startTimeUnixNano = Get-TimeNs -1000; endTimeUnixNano = Get-TimeNs 0
+                                attributes = @((New-StringAttribute 'gen_ai.operation.name' 'invoke_agent'), (New-StringAttribute 'gen_ai.conversation.id' "conv-$runId-unregistered"),
+                                    (New-StringAttribute 'vscode.agent_host.session.title' "$canary-session-title"))
+                            }) })
+            }) }
+    $response = Invoke-WebRequest -Method Post -Uri ('{0}/v1/traces' -f $Endpoint.TrimEnd('/')) -ContentType 'application/json' -Body ($unregisteredSession | ConvertTo-Json -Depth 32 -Compress) -SkipHttpErrorCheck -TimeoutSec 30
+    Assert-True ($response.StatusCode -eq 200) 'Forwarder accepted a record from an unregistered Agent Host session'
+}
+
 $rejectedFields = @{ 'v1/traces' = 'rejectedSpans'; 'v1/metrics' = 'rejectedDataPoints'; 'v1/logs' = 'rejectedLogRecords' }
 foreach ($signal in @(@{ Path = 'v1/traces'; Body = $traces }, @{ Path = 'v1/metrics'; Body = $metrics }, @{ Path = 'v1/logs'; Body = $logs })) {
     $uri = '{0}/{1}' -f $Endpoint.TrimEnd('/'), $signal.Path
@@ -322,7 +369,7 @@ if ($remote) {
     Write-Host "Sent synthetic telemetry for conversation $conversationId."
     Write-Host 'Acceptance does not prove storage. After ingestion delay, run in the Log Analytics workspace:'
     Write-Host "  union AppDependencies, AppRequests | where TimeGenerated > ago(1h) | where tostring(Properties['gen_ai.conversation.id']) == '$conversationId' | project TimeGenerated, Name, Properties"
-    Write-Host 'Expect three rows (invoke_agent, chat, execute_tool). Check the four fixture metric families and one feedback log too:'
+    Write-Host 'Expect four rows (invoke_agent, chat, execute_tool, execute_hook). Check the four fixture metric families and one feedback log too:'
     Write-Host "  AppMetrics | where TimeGenerated > ago(1h) | where tostring(Properties['copilot_insights.config.version']) == '$configVersion' | summarize Records=count() by Name"
     Write-Host "  AppTraces | where TimeGenerated > ago(1h) | where tostring(Properties['copilot_insights.config.version']) == '$configVersion' | project TimeGenerated, Event=tostring(Properties['event.name']), Message"
     Write-Host 'Then confirm no canary was stored; expect zero rows. An empty workspace alone is not a passing privacy check:'
@@ -346,8 +393,11 @@ Assert-True (-not (Select-String -LiteralPath $OutputPath, $MetricsPath -SimpleM
 $resourceSpans = @($spanBatches | ForEach-Object { $_.resourceSpans } | Where-Object { (Get-AttributeValue $_.resource.attributes 'copilot_insights.config.version').stringValue -eq $configVersion })
 $spans = @($resourceSpans | ForEach-Object { $_.scopeSpans } | ForEach-Object { $_.spans })
 $names = @($spans | ForEach-Object name | Sort-Object)
-Assert-True (($names -join ',') -eq 'chat,execute_tool,invoke_agent') "Approved operations kept with normalized span names ($($names -join ', '))"
+Assert-True (($names -join ',') -eq 'chat,execute_hook,execute_tool,invoke_agent') "Approved operations kept with normalized span names ($($names -join ', '))"
 Assert-True (-not ($spans | Where-Object { Get-OptionalProperty $_ 'events' })) 'Span events removed'
+$hook = $spans | Where-Object name -eq 'execute_hook' | Select-Object -First 1
+$hookKeys = @($hook.attributes | ForEach-Object key | Sort-Object)
+Assert-True (($hookKeys -join ',') -eq 'copilot_chat.hook_type,gen_ai.conversation.id,gen_ai.operation.name,github.copilot.hook.decision') "Hook span keeps only its type, decision, and correlation ($($hookKeys -join ', '))"
 
 $chat = $spans | Where-Object name -eq 'chat' | Select-Object -First 1
 Assert-True ((Get-AttributeValue $chat.attributes 'gen_ai.usage.input_tokens').intValue -eq '1200') 'Token counts preserved as integers'
@@ -363,9 +413,15 @@ Assert-True (-not @($spans | Where-Object { (Get-AttributeValue $_.attributes 'g
 Assert-True ((Get-AttributeValue $tool.attributes 'gen_ai.tool.call.id').stringValue -eq "call-$runId") 'Tool-call ID preserved without inventing one'
 Assert-True ((Get-AttributeValue $tool.attributes 'github.copilot.tool.parameters.skill_name').stringValue -eq 'redacted') 'Path-shaped value in an allowed field replaced with "redacted"'
 
-$allowedResourceKeys = @('service.name', 'service.version', 'session.id', 'copilot_insights.organization.id', 'copilot_insights.cohort.id', 'copilot_insights.config.version', 'copilot_insights.rollout.ring')
+$allowedResourceKeys = @('service.name', 'service.version', 'session.id', 'copilot_insights.organization.id', 'copilot_insights.project.id', 'copilot_insights.cohort.id', 'copilot_insights.config.version', 'copilot_insights.rollout.ring')
 $resourceKeys = @($resourceSpans | ForEach-Object { $_.resource.attributes } | ForEach-Object key | Sort-Object -Unique)
 Assert-True (-not ($resourceKeys | Where-Object { $_ -notin $allowedResourceKeys })) "Resource keys limited to the allow-list ($($resourceKeys -join ', '))"
+$projects = @($resourceSpans | ForEach-Object { (Get-AttributeValue $_.resource.attributes 'copilot_insights.project.id').stringValue } | Sort-Object -Unique)
+if ($gated) {
+    Assert-True (($projects -join ',') -eq $Project) "The window gate set the registered project '$Project' on every resource"
+} else {
+    Assert-True (-not ($projects | Where-Object { $_ })) 'A client-supplied project is removed'
+}
 $organization = (Get-AttributeValue $resourceSpans[0].resource.attributes 'copilot_insights.organization.id').stringValue
 Assert-True ($organization -eq $ExpectedOrganizationId) "Client-supplied organization replaced with configured value '$ExpectedOrganizationId'"
 Assert-True (-not @($resourceSpans | Where-Object { (Get-AttributeValue $_.resource.attributes 'session.id').stringValue -ne "session-$runId" })) 'Client window/session ID preserved on every span resource'
@@ -393,11 +449,20 @@ Assert-True ($inputPoint.count -eq '1' -and $inputPoint.sum -eq 1200 -and $outpu
 $logRecords = @($logBatches | ForEach-Object { $_.resourceLogs } | ForEach-Object { $_.scopeLogs } | ForEach-Object { $_.logRecords })
 $logBodies = @($logRecords | ForEach-Object { $body = Get-OptionalProperty $_ 'body'; if ($body) { Get-OptionalProperty $body 'stringValue' } })
 Assert-True ($logRecords.Count -eq 1) "Only approved events kept ($($logRecords.Count) log record)"
-Assert-True (-not ($logBodies | Where-Object { $_ })) 'Log bodies cleared'
+Assert-True ($logBodies.Count -eq $logRecords.Count -and -not ($logRecords | Where-Object { (Get-OptionalProperty (Get-OptionalProperty $_ 'body') 'stringValue') -ne (Get-AttributeValue $_.attributes 'event.name').stringValue })) 'Log bodies replaced by the event name'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'event.name').stringValue -eq 'copilot_chat.user.feedback') 'Feedback event name preserved'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'rating').stringValue -eq 'negative') 'Feedback event rating preserved'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'conversation_id').stringValue -eq $conversationId) 'Feedback correlation uses the published emitter conversation_id attribute'
 Assert-True ((Get-AttributeValue $logRecords[0].attributes 'participant').stringValue -eq 'redacted') 'Email-shaped event value replaced with "redacted"'
+
+if ($gated) {
+    # The unregistered window's record is held, then dropped when the hold expires; it must never be released.
+    Start-Sleep -Seconds ($HoldSeconds + 2)
+    Assert-True (-not (Select-String -LiteralPath $OutputPath, $MetricsPath -SimpleMatch $canary -Quiet)) 'Records from an unregistered window and session never left the device'
+    Assert-True (-not (Select-String -LiteralPath $OutputPath -SimpleMatch $unregisteredWindow -Quiet)) 'No resource from the unregistered window reached the output'
+    Assert-True (-not (Select-String -LiteralPath $OutputPath -SimpleMatch "conv-$runId-unregistered" -Quiet)) 'No record from the unregistered Agent Host session, nor its title, reached the output'
+    Invoke-Control 'DELETE' "/v1/windows/session-$runId" $null
+}
 
 Write-Host ''
 Write-Host "Verification passed (run $runId)." -ForegroundColor Green

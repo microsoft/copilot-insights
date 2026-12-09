@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type { InputBoxOptions, WorkspaceConfiguration } from 'vscode';
-import { PROJECT_PATH, projectFromDocument, connectionSettings, publishWindow, type Fetcher } from '../context.ts';
+import { PROJECT_PATH, PICKER_PRIORITY, PICKER_SOURCE, UNSPECIFIED, canReplaceMarker, markerFromDocument, nextMarkerDocument, projectFromDocument, connectionSettings, publishWindow,
+  type Fetcher } from '../context.ts';
 import { activateWithApi } from '../extension.ts';
 
 type Handler = (...args: any[]) => unknown;
@@ -17,6 +18,29 @@ test('only a valid project ID is read from the generic project file; missing and
     assert.equal(projectFromDocument(text), null);
   }
   assert.equal(projectFromDocument(JSON.stringify({ project: 'contoso.alpha', token: 'PRIVATE-CANARY', url: 'https://private.invalid' })), 'contoso.alpha');
+});
+
+test('the marker schema adds an opt-in without a project, a writer, and a priority; malformed fields are ignored', () => {
+  assert.deepEqual(markerFromDocument(undefined), { project: null, optedIn: false, priority: 0 });
+  assert.deepEqual(markerFromDocument('{"project":"contoso.alpha","updatedAt":"2026-01-01T00:00:00Z"}'), { project: 'contoso.alpha', optedIn: true, priority: 0 });
+  assert.deepEqual(markerFromDocument(JSON.stringify({ project: UNSPECIFIED, source: 'example-tool', priority: 20 })), { project: null, optedIn: true, source: 'example-tool', priority: 20 });
+  assert.equal(projectFromDocument(JSON.stringify({ project: UNSPECIFIED })), null, 'The portal never receives the reserved value as a project.');
+  for (const priority of [-1, 101, 1.5, '20', null]) assert.equal(markerFromDocument(JSON.stringify({ project: 'contoso.alpha', priority })).priority, 0);
+  for (const source of ['has space', '../tool', 42, 'x'.repeat(129)]) assert.equal(markerFromDocument(JSON.stringify({ project: 'contoso.alpha', source })).source, undefined);
+});
+
+test('a tool replaces a marker only at equal or higher priority, and the picker outranks every tool', () => {
+  const tool = (priority: number, project = 'contoso.alpha') => JSON.stringify({ project, source: 'example-tool', priority });
+  assert.equal(canReplaceMarker(undefined, 0), true);
+  assert.equal(canReplaceMarker('{malformed', 0), true);
+  assert.equal(canReplaceMarker(JSON.stringify({ project: 'bad value', priority: 99 }), 0), true, 'An invalid marker is not an opt-in.');
+  assert.equal(canReplaceMarker(tool(20), 10), false);
+  assert.equal(canReplaceMarker(tool(20), 20), true);
+  assert.equal(canReplaceMarker(tool(20, UNSPECIFIED), 30), true);
+  assert.equal(canReplaceMarker(nextMarkerDocument(undefined, { project: 'contoso.beta', source: PICKER_SOURCE, priority: PICKER_PRIORITY }), 99), false);
+  const existing = JSON.stringify({ project: 'contoso.alpha', source: 'example-tool', priority: 20, localOnly: 'PRIVATE-CANARY' });
+  const kept = JSON.parse(nextMarkerDocument(existing, { project: null, source: 'example-tool', priority: 20 }, new Date(0)));
+  assert.deepEqual(kept, { localOnly: 'PRIVATE-CANARY', updatedAt: '1970-01-01T00:00:00.000Z' }, 'Clearing removes the marker fields and keeps unknown ones.');
 });
 
 test('workspace files cannot retarget the publisher or downgrade production authentication', () => {
@@ -98,6 +122,8 @@ test('the status bar sets the generic project file, keeps it out of source contr
   assert.equal(prompt!.validateInput!('contoso.beta'), undefined);
   const document = JSON.parse(editor.documents.get(documentPath)!);
   assert.equal(document.project, 'contoso.beta');
+  assert.equal(document.source, PICKER_SOURCE);
+  assert.equal(document.priority, PICKER_PRIORITY);
   assert.equal(document.localOnly, 'PRIVATE-CANARY');
   assert.ok(document.updatedAt);
   assert.equal(editor.documents.get('workspace-first/.copilot-insights/.gitignore'), '*\n');
@@ -106,6 +132,27 @@ test('the status bar sets the generic project file, keeps it out of source contr
   await editor.handlers.get('copilotInsights.clearProject')!();
   assert.equal(editor.requests.at(-1)!.project, null);
   assert.equal(await extension.readProject(), null);
+});
+
+test('a window another tool opted in without a project registers as unattributed and names the writer', async (context) => {
+  const editor = mockEditor(context, new Map([[documentPath, JSON.stringify({ project: UNSPECIFIED, source: 'example-tool', priority: 20 })]]));
+  await activateWithApi(editor.api, editor.context, editor.fetcher);
+  assert.deepEqual(editor.requests[0], { sessionId: editor.api.env.sessionId, project: null });
+  assert.equal(editor.status.text, '$(project) Insights: no project');
+  assert.match(editor.status.tooltip!, /opts in without a specific project[\s\S]*Set by example-tool/);
+});
+
+test('under direct export the portal is registered only when an endpoint is configured, and the status bar shows the project', async (context) => {
+  const editor = mockEditor(context, new Map([[documentPath, JSON.stringify({ project: 'contoso.alpha' })]]));
+  editor.api.workspace.getConfiguration = () => configuration({ 'forwarder.profile': 'directAzure' });
+  await activateWithApi(editor.api, editor.context, editor.fetcher);
+  assert.deepEqual(editor.requests, [], 'No portal registration, so no "registration needed".');
+  assert.equal(editor.status.text, '$(project) Insights: contoso.alpha');
+
+  const configured = mockEditor(context, new Map([[documentPath, JSON.stringify({ project: 'contoso.alpha' })]]));
+  configured.api.workspace.getConfiguration = () => configuration({ 'forwarder.profile': 'directAzure', endpoint: 'http://127.0.0.1:3000' });
+  await activateWithApi(configured.api, configured.context, configured.fetcher);
+  assert.deepEqual(configured.requests, [{ sessionId: configured.api.env.sessionId, project: 'contoso.alpha' }]);
 });
 
 test('an existing project-folder ignore file is left to the repository owner', async (context) => {

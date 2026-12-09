@@ -1,0 +1,47 @@
+# Direct Azure Monitor profile: the forwarder exports straight to an Application Insights resource, for teams that do
+# not run a central collector.
+#   --config=base.yaml --config=direct-azure.yaml [--config=direct-azure-entra.yaml]
+# Trust trade-off: the device is the only filter, and anyone holding the connection string can send data that looks
+# genuine. Prefer Entra-authenticated ingestion (direct-azure-entra.yaml) or the central collector where that matters.
+# See docs/architecture.md#direct-export-to-azure-monitor.
+extensions:
+  health_check:
+    endpoint: "127.0.0.1:${env:CI_FORWARDER_HEALTH_PORT:-13134}"
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: "127.0.0.1:${env:CI_FORWARDER_PORT:-4319}"
+
+processors:
+  memory_limiter:
+    limit_percentage: 0
+    spike_limit_percentage: 0
+    limit_mib: 256
+    spike_limit_mib: 64
+  # base.yaml's resource/organization sets copilot_insights.organization.id from CI_ORGANIZATION_ID, which the
+  # companion takes from copilotInsights.directAzure.organizationId; there is no central collector to set it.
+
+exporters:
+  azure_monitor:
+    # Reaches the forwarder only through its environment; never written to files, settings, or logs.
+    connection_string: "${env:APPLICATIONINSIGHTS_CONNECTION_STRING}"
+    sending_queue:
+      enabled: true
+      queue_size: 1000
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      output_paths: ["${env:CI_FORWARDER_LOG_PATH:-stderr}"]
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      exporters: [azure_monitor]
+    metrics:
+      exporters: [azure_monitor]
+    logs:
+      exporters: [azure_monitor]

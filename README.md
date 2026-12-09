@@ -14,6 +14,7 @@ Self-hosted observability for GitHub Copilot agents in VS Code: inspect tool act
 | Deploy private Azure infrastructure | Resource/RBAC permissions, approved ingestion identity, and a private client connection | [Azure deployment](#deploy-to-azure) and [validation status](docs/azure-validation.md) |
 | Understand managed onboarding | An approved Intune-enrolled Windows device and rollout notice; managed package still pending | [Client guide](docs/client-setup.md) |
 | Attribute a VS Code window to a project | The project companion's status-bar selector | [Project attribution](docs/projects.md) |
+| Turn on collection by installing an extension | The companion's opt-in collection settings and a destination | [Companion-managed collection](docs/client-setup.md#companion-managed-collection) |
 | Analyze reports as an administrator | Local MCP client, or production Entra app-role assignment | [Admin MCP](docs/admin-mcp.md) and [production access](docs/production-access.md) |
 | Plan an organization rollout | Intune, Azure, identity/network administrators, and completed release gates | [Intune production plan](docs/intune-deployment.md) and [infrastructure](docs/infrastructure.md) |
 
@@ -23,7 +24,7 @@ Copilot in VS Code can [export OpenTelemetry](https://code.visualstudio.com/docs
 
 - **Collect:** an OpenTelemetry Collector receives the telemetry, keeps only allow-listed metadata, and assigns the organization. For a remote collector, a local forwarder applies the same filter on the device and authenticates the upload.
 - **Display and analyze:** the Insights portal shows usage, latency, errors, model and tool breakdowns, and data quality for an organization or project, and raises rule-based findings for human review. A read-only MCP server returns the same reports to administrators.
-- **Set up VS Code:** a reversible script turns on Copilot's export with content and identity capture off, and a companion extension attributes each window to a project. Organization rollout is planned through Intune.
+- **Set up VS Code:** a reversible script turns on Copilot's export with content and identity capture off, and a companion extension attributes each window to a project. When you turn it on, the companion can instead manage export itself and supervise a slim local forwarder, optionally collecting only from project windows. Organization rollout is planned through Intune.
 
 It measures usage and reliability. It does not collect prompts or code, intercept model traffic, or score individual productivity.
 
@@ -183,7 +184,10 @@ The local demo sends telemetry directly to a local collector, which writes a fil
 | Private Azure deployment and storage export | Validation deployment and active ingestion identity removed. Historical control-plane checks passed; cloud data-plane and stored-data verification did not complete. See [Azure validation and cleanup](docs/azure-validation.md) |
 | Azure-hosted portal and Log Analytics queries | Implemented in the template and tested against the pinned exporter's row mapping; not yet deployed or verified in a live tenant. See [infrastructure](docs/infrastructure.md#deploy-from-your-checkout) |
 | Native Local Copilot | Windows VS Code 1.140.0 / Copilot Chat 0.68.0 sample verified; wider version/runtime qualification remains open |
-| Automatic client startup, macOS/Linux forwarders | Not implemented |
+| Companion-managed collection, window-scoped collection, status API | Off by default. Unit tests (mocked VS Code API), Go tests, and synthetic replays through the slim forwarder pass; native multi-window qualification remains open |
+| Direct Azure Monitor profile | Checked against a stand-in ingestion endpoint; not verified against a live Application Insights resource |
+| Copilot harness | Not yet qualified with a native recording. The Agent Host's settings and session path are implemented and tested with a synthetic fixture shaped after a VS Code 1.148 run; see [Agent Host qualification](docs/local-validation.md#agent-host-copilot-harness-qualification) |
+| Automatic client startup, macOS/Linux forwarders | The companion starts the forwarder when collection is enabled; Intune-managed startup is not implemented. Slim forwarder builds for macOS and Linux are produced but not natively qualified |
 
 The [rollout plan](docs/rollout-plan.md#current-status) tracks each milestone.
 

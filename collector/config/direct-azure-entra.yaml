@@ -1,0 +1,19 @@
+# Entra-authenticated ingestion for the direct Azure Monitor profile.
+#   --config=base.yaml --config=direct-azure.yaml --config=direct-azure-entra.yaml
+# Uses the participant's Azure CLI sign-in (AZURE_TOKEN_CREDENTIALS=AzureCLICredential, set by the companion). The
+# Application Insights resource can then disable local authentication, so a connection string alone cannot send data;
+# each participant needs the Monitoring Metrics Publisher role on it.
+extensions:
+  azure_auth:
+    use_default: true
+    # Application Insights ingestion requires this audience, not one derived from the ingestion host.
+    scopes:
+      - https://monitor.azure.com/.default
+
+exporters:
+  azure_monitor:
+    auth:
+      authenticator: azure_auth
+
+service:
+  extensions: [health_check, azure_auth]
