@@ -6,9 +6,9 @@
   "license": "MIT",
   "engines": { "node": ">=24" },
   "dependencies": {
-    "@azure/msal-browser": "5.30.0",
+    "@azure/msal-browser": "5.31.0",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "jose": "6.2.18",
+    "jose": "6.2.19",
     "zod": "4.6.7"
   },
   "scripts": {
