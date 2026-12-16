@@ -46,11 +46,17 @@ Test-Case 'Every component a profile names is in the slim build' {
     }
 }
 
-Test-Case 'Builder pins match the Collector version in the Dockerfile' {
+Test-Case 'Builder, Windows installer and companion pins match the Collector version in the Dockerfile' {
     $dockerfile = Get-Content -LiteralPath (Join-Path $root 'Dockerfile') -Raw
     Assert-That ($dockerfile -match 'opentelemetry-collector-contrib:(\d+)\.(\d+)\.(\d+)@') 'The Dockerfile no longer pins otelcol-contrib by version.'
     $minor = $Matches[2]; $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-    Assert-That ($manifest -match "(?m)^\s+version:\s*$([regex]::Escape($version))\s*$") "builder-config.yaml dist.version must be $version."
+    $pin = [regex]::Escape($version)
+    $setup = Get-Content -LiteralPath (Join-Path $root 'scripts' 'setup-client.ps1') -Raw
+    $companion = Get-Content -LiteralPath (Join-Path $root 'extensions' 'project-context' 'src' 'forwarder-build.ts') -Raw
+    Assert-That ($setup -match ('(?m)^\$CollectorVersion\s*=\s*''{0}''\s*$' -f $pin)) "Update setup-client.ps1 to Collector $version and its Windows AMD64 archive checksum."
+    Assert-That ($setup -match '(?m)^\$CollectorSha256\s*=\s*''[a-f0-9]{64}''\s*$') 'setup-client.ps1 must pin a SHA-256 checksum.'
+    Assert-That ($companion -match "(?m)^\s+collectorVersion:\s*'$pin',") "forwarder-build.ts collectorVersion must be $version."
+    Assert-That ($manifest -match "(?m)^\s+version:\s*$pin\s*$") "builder-config.yaml dist.version must be $version."
     foreach ($match in [regex]::Matches($manifest, '(?m)^\s+-\s+gomod:\s+(\S+)\s+(v\S+)')) {
         $module, $moduleVersion = $match.Groups[1].Value, $match.Groups[2].Value
         if ($module -like 'go.opentelemetry.io/collector/confmap/*') { Assert-That ($moduleVersion -match '^v1\.\d+\.\d+$') "$module must use the stable v1 line."; continue }

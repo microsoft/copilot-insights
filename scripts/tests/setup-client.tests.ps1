@@ -133,6 +133,57 @@ Test-Case 'Forwarder endpoints must use HTTPS' {
     Assert-That ((Get-Bytes $case) -eq $before) 'File changed.'
 }
 
+if ($IsWindows) {
+    Test-Case 'Upgrading replaces only the running forwarder from this installation' {
+        $case = New-SettingsCase '{}'
+        $running = @{}
+        function az { $global:LASTEXITCODE = 0 }
+        function Get-Process { $running.Values }
+        function Stop-Process($Id) { $running.Remove($Id) }
+        function Start-Process($FilePath) { $running[3] = [pscustomobject]@{ Id = 3; Path = $FilePath } }
+        function Invoke-WebRequest {
+            # The old forwarder answers the same health check as the new one.
+            if ($running[1] -or $running[3]) { [pscustomobject]@{ StatusCode = 200 } }
+        }
+
+        Invoke-Setup $case @{ Action = 'Install'; Local = $true } | Out-Null
+        $statePath = Join-Path $case.InstallRoot 'state.json'
+        $installed = Get-Content -Raw -LiteralPath $statePath | ConvertFrom-Json
+        $currentVersion = $installed.collectorVersion
+        $currentExe = Join-Path $case.InstallRoot "bin/$currentVersion/otelcol-contrib.exe"
+        $installed.mode = 'forwarder'
+        $installed.collectorVersion = '0.100.0'
+        Set-Content -LiteralPath $statePath -Value ($installed | ConvertTo-Json)
+        $oldExe = Join-Path $case.InstallRoot "bin/$($installed.collectorVersion)/otelcol-contrib.exe"
+        New-Item -ItemType File -Path $oldExe -Force | Out-Null
+        $running[1] = [pscustomobject]@{ Id = 1; Path = $oldExe }
+        $running[1] | Add-Member ScriptMethod WaitForExit { $true }
+        $running[2] = [pscustomobject]@{ Id = 2; Path = Join-Path $root 'other/otelcol-contrib.exe' }
+
+        $install = @{ Action = 'Install'; Endpoint = 'https://collector.example.invalid'; Scope = 'api://example/Telemetry.Write' }
+        $previousExitCode = $global:LASTEXITCODE
+        try {
+            Assert-Throws { Invoke-Setup $case @{ Action = 'Start' } } 'Run Install'
+            $before = Get-Content -Raw -LiteralPath $statePath
+            Assert-Throws { Invoke-Setup $case ($install + @{ CollectorArchive = $oldExe }) } 'Checksum mismatch'
+            Assert-That ($running[1] -and (Get-Content -Raw -LiteralPath $statePath) -eq $before) 'A failed upgrade disturbed the previous installation.'
+
+            New-Item -ItemType File -Path $currentExe -Force | Out-Null
+            Invoke-Setup $case ($install + @{ WhatIf = $true }) | Out-Null
+            Assert-That ($running[1] -and -not $running[3]) 'WhatIf replaced the running forwarder.'
+            $running[1].Path = $null
+            Assert-Throws { Invoke-Setup $case $install } 'still in use'
+            Assert-That ($running[1] -and (Get-Content -Raw -LiteralPath $statePath) -eq $before) 'Setup adopted an unidentified process.'
+            $running[1].Path = $oldExe
+            Invoke-Setup $case $install | Out-Null
+        } finally { $global:LASTEXITCODE = $previousExitCode }
+        Assert-That (-not $running[1]) 'The previous forwarder is still running.'
+        Assert-That ($null -ne $running[2]) 'An unrelated collector was stopped.'
+        Assert-That ($running[3].Path -eq $currentExe) 'The pinned forwarder was not started.'
+        Assert-That ((Get-Content -Raw -LiteralPath $statePath | ConvertFrom-Json).collectorVersion -eq $currentVersion) 'Setup did not record the pinned version.'
+    }
+}
+
 Test-Case '-WhatIf changes nothing' {
     $case = New-SettingsCase "{`n`t`"editor.fontSize`": 14`n}"
     $before = Get-Bytes $case

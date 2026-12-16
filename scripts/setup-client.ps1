@@ -57,8 +57,8 @@ $ErrorActionPreference = 'Stop'
 
 # Bump ConfigVersion whenever the generated settings or forwarder configuration change.
 $ConfigVersion = '0.1.0'
-$CollectorVersion = '0.161.0'
-$CollectorSha256 = 'fd1a6d23aa7855efc4fc12e4ee2c21b410e0a35c85587a07def7746eec9cea24'
+$CollectorVersion = '0.166.0'
+$CollectorSha256 = '713e506e766a22deca7a58806b166918649140f1d97bed89a4f8f2997b8e859f'
 $CollectorUrl = "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v$CollectorVersion/otelcol-contrib_${CollectorVersion}_windows_amd64.tar.gz"
 $ForwarderPort = 4319
 $ForwarderHealthPort = 13134
@@ -297,7 +297,12 @@ function Get-TokenProblem([string] $tokenScope) {
 
 function Get-ForwarderProcess {
     if (-not $IsWindows) { return @() }
-    $target = [IO.Path]::GetFullPath($exePath)
+    # Stop and Status must still find the installed binary after the script's pin changes.
+    $target = $exePath
+    if ($state.mode -eq 'forwarder' -and $state.collectorVersion -is [string] -and $state.collectorVersion -match '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+        $target = Join-Path $InstallRoot "bin/$($state.collectorVersion)/otelcol-contrib.exe"
+    }
+    $target = [IO.Path]::GetFullPath($target)
     @(Get-Process -Name 'otelcol-contrib' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $target })
 }
 
@@ -336,6 +341,7 @@ function Install-Forwarder {
 
 function Start-Forwarder {
     if (-not $state -or $state.mode -ne 'forwarder') { Write-Line 'Nothing to start: this machine is not set up with a forwarder.'; return }
+    if ($state.collectorVersion -ne $CollectorVersion) { throw "Run Install with your endpoint and scope to update the forwarder to Collector $CollectorVersion." }
     if (Test-Health $forwarderHealthUrl) { Write-Line 'The forwarder is already running.'; return }
     if (-not (Test-Path -LiteralPath $exePath)) { throw 'The forwarder is not installed. Run Install first.' }
     if (-not $PSCmdlet.ShouldProcess($exePath, 'Start forwarder')) { return }
@@ -370,7 +376,7 @@ function Stop-Forwarder {
     foreach ($process in $processes) {
         if ($PSCmdlet.ShouldProcess("forwarder process $($process.Id)", 'Stop')) {
             Stop-Process -Id $process.Id
-            $process.WaitForExit(10000) | Out-Null
+            if (-not $process.WaitForExit(10000)) { throw 'Timed out waiting for the forwarder to stop.' }
         }
     }
     $processes.Count
@@ -432,6 +438,13 @@ function Invoke-Install {
     $expectedBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($newText))
     $appliedHash = Get-BytesHash $expectedBytes
     if ($PSCmdlet.ShouldProcess($SettingsPath, 'Add the Copilot Insights settings block')) {
+        # The old binary answers the same health check. Stop it only after staging its replacement
+        # and before overwriting the version used to identify the running process.
+        if ($mode -eq 'forwarder' -and $state.mode -eq 'forwarder' -and $state.collectorVersion -ne $CollectorVersion) {
+            if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw 'The new forwarder was not installed. The previous forwarder was left alone.' }
+            Stop-Forwarder | Out-Null
+            if (Test-Health $forwarderHealthUrl) { throw 'The forwarder health port is still in use. Stop the other forwarder and retry Install.' }
+        }
         New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
         if ($Temporary) {
             $snapshot = [ordered]@{
