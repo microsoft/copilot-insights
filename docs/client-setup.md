@@ -175,6 +175,8 @@ Do not edit user settings during the test. Restore checks the file hash and refu
 
 The non-temporary diagnostic setup still supports `Install`, `Start`, `Stop`, `Status`, and `Uninstall`. Its remote mode requires the administrator's approved endpoint/scope and an existing Azure CLI sign-in, and still needs manual startup. Use `setup-client.ps1 Uninstall` to remove that ordinary marked-block installation; `restore-client.ps1` is specifically for `Install -Local -Temporary`. Neither is an implemented Intune installer or fleet removal path.
 
+When the script pins a new Collector version, repeat your original `Install` command with the approved endpoint and scope. Setup prepares the new binary before stopping the previous forwarder, then starts the new version. Run `Status` to check it. You can still use `Stop` or `Uninstall` before upgrading.
+
 ## Troubleshooting
 
 | Symptom | Next step |
