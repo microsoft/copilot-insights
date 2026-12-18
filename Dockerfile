@@ -2,7 +2,7 @@
 # Base images are pinned by tag and digest. Update both together, then rerun scripts/verify.ps1 against the local quick start.
 FROM otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f AS collector
 
-FROM node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS web
+FROM node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS web
 
 WORKDIR /app
 ARG NPM_REGISTRY=https://registry.npmjs.org/
@@ -12,7 +12,7 @@ COPY apps/insights/lib/types.ts ./lib/
 COPY apps/insights/web/ ./web/
 RUN npm run build
 
-FROM node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+FROM node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 
 LABEL org.opencontainers.image.source="https://github.com/microsoft/copilot-insights" \
       org.opencontainers.image.description="Copilot Insights: OpenTelemetry Collector privacy pipeline, insights portal, and admin MCP server" \
